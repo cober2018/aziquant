@@ -51,7 +51,7 @@ def round_trips(res: Result, market: Market) -> list[RoundTrip]:
                 for l in q:
                     l[4] -= tr.commission * l[1] / held
             continue
-        if tr.status != "filled":
+        if tr.status not in ("filled", "delisted"):
             continue
         if tr.action in ("开多", "加多", "开空", "加空"):
             sign = 1 if tr.side == "buy" else -1

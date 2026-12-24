@@ -197,7 +197,7 @@
     return {
       data: n ? n + ' 张表' : '还没有数据',
       rules: !n ? '先放数据' : S.mode !== 'py' ? ZS.TEMPLATES[S.rule.template].name + ' · ' + S.rule.series : S.py.run ? '正在跑，' + Math.floor(S.py.run.pct) + '%' : 'Python · ' + S.py.name,
-      results: S.result ? '总收益 ' + pct(S.result.res.ret, true) : '还没跑过',
+      results: S.result ? '总收益 ' + pct((S.result.multi ? S.result.D.sum : S.result.res).ret, true) : '还没跑过',
       records: S.records.length + ' 条',
     };
   }
@@ -681,7 +681,7 @@
     stopPy();
     S.py = Object.assign(pyDoc('ma'), { ex: null, name: ZS.TEMPLATES[R.template].name, src, base: src, capital: R.capital, from: R.from, to: R.to, rule: JSON.parse(JSON.stringify(R)) });
     S.mode = 'py'; render(); $('#content').scrollTop = 0; $('#code').focus({ preventScroll: true });
-    toast('已经变成代码，结果和填空一样。', old && old.src !== old.base ? { label: '换回刚才的代码', run: () => { stopPy(); S.py = old; render(); } } : null);
+    toast('已经变成代码。', old && old.src !== old.base ? { label: '换回刚才的代码', run: () => { stopPy(); S.py = old; render(); } } : null);
   }
   function swapPy(next) {
     const old = S.py; stopPy(); S.py = next; render(); $('#code').focus({ preventScroll: true });
@@ -790,7 +790,7 @@
       if (route() === 'rules' && S.mode === 'py') location.hash = '#/results'; else toast('回测跑完了。', { label: '看结果', run: () => (location.hash = '#/results') });
       return;
     }
-    D.done = '跑完了。正式版会自动打开「看结果」；多只股票和改过的代码，设计稿先停在这里。';
+    D.done = '跑完了。正式版会自动打开「看结果」；多只股票的结果页是另一个例子：<a class="btn link xs" href="?state=multi#/results">去看</a>。';
     if (route() === 'rules' && S.mode === 'py') drawGo(); else toast('回测跑完了。');
   }
   function bindPy() {
@@ -953,6 +953,8 @@
       $('#content').innerHTML = '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">还没跑过回测。</p><p style="margin:8px 0 16px">去搭规则，挑一个模板，点「开始回测」。</p><a class="btn primary" href="#/rules">去搭规则</a></div>';
       return;
     }
+    if (S.result.multi) { renderMulti(); return; }
+    S.one = null;
     const X = S.result, R = X.rule, s = X.cfg.series, res = X.res, bh = X.bh;
     const saved = S.records.some((r) => r.result === X);
     const sideWord = isFut(s) ? (R.side === 'short' ? '，做空' : '，做多') : '';
@@ -1005,24 +1007,25 @@
   }
   function fig(l, v, sub) { return '<div class="fig"><div class="f-l">' + l + '</div><div class="f-v">' + v + '</div><div class="f-s">' + sub + '</div></div>'; }
 
+  const one = () => S.one || S.result;
   function markers() {
-    const X = S.result, res = X.res;
+    const X = one(), res = X.res;
     const list = res.trades.map((t, k) => ({ id: 't' + k, kind: t.side, i: t.i, t }))
-      .concat(res.events.filter((e) => e.type === 'limitup' || e.type === 'suspend').map((e, k) => ({ id: 'e' + k, kind: e.type, i: e.i, e })));
+      .concat(res.events.filter((e) => ['limitup', 'limitdown', 'suspend', 'poor'].includes(e.type)).map((e, k) => ({ id: 'e' + k, kind: e.type, i: e.i, e })));
     return list.sort((a, b) => a.i - b.i);
   }
   // 图上看的这一段：日线按天数放大，可以跨年；分钟线一次只看一天之内
   const groupOf = (s, i) => s.dates[i].slice(0, s.minute ? 10 : 4);
   const spansOf = (s) => (s.minute ? [[60, '1 小时'], [120, '半天'], [240, '整天']] : [[21, '1 个月'], [62, '3 个月'], [122, '半年'], [244, '整年']]);
   function groupRange(i) {
-    const { cfg: { series: s }, res } = S.result, g = groupOf(s, i);
+    const { cfg: { series: s }, res } = one(), g = groupOf(s, i);
     let a = i, b = i;
     while (a > res.from && groupOf(s, a - 1) === g) a--;
     while (b < res.to && groupOf(s, b + 1) === g) b++;
     return [a, b];
   }
   function setWin(from, span, inside) {
-    const { cfg: { series: s }, res } = S.result;
+    const { cfg: { series: s }, res } = one();
     const [lo, hi] = s.minute ? groupRange(inside) : [res.from, res.to];
     const a = Math.max(lo, Math.min(from, hi - span + 1));
     S.win = { res, span, a, b: Math.min(hi, a + span - 1) };
@@ -1034,7 +1037,7 @@
     return vis;
   }
   function tradesPanel() {
-    const X = S.result, s = X.cfg.series, res = X.res, R = X.rule;
+    const X = one(), s = X.cfg.series, res = X.res, R = X.rule;
     const M = markers(), spans = spansOf(s);
     if (!S.win || S.win.res !== res) {
       const m = M.find((x) => x.id === S.sel) || M.find((x) => x.kind === 'limitup' || x.kind === 'suspend') || M[0];
@@ -1045,7 +1048,7 @@
     const idx = []; for (let i = a; i <= b; i++) idx.push(i);
     const groups = []; for (let i = res.from; i <= res.to; i++) { const g = groupOf(s, i); if (groups[groups.length - 1] !== g) groups.push(g); }
     const cur = groupOf(s, Math.floor((a + b) / 2));
-    const lines = ZS.TEMPLATES[R.template].lines(R.params[R.template]);
+    const lines = X.day ? [] : ZS.TEMPLATES[R.template].lines(R.params[R.template]);
     const cols = ['var(--series-2)', 'var(--series-7)'];
     const series = (K ? [] : [{ vals: idx.map((i) => s.close[i]), color: 'var(--text-2)', w: 1.5, label: '收盘价' }])
       .concat(lines.map((l, k) => ({ vals: idx.map((i) => ZS.sma(s.close, l.w, i)), color: cols[k], w: 1.5, label: unitWord(l.label, s) })));
@@ -1066,12 +1069,14 @@
       buy: '<svg viewBox="-7 -7 14 14"><path class="m-buy" d="M0 -6 L6 5 L-6 5 Z"/></svg>',
       sell: '<svg viewBox="-7 -7 14 14"><path class="m-sell" d="M0 6 L6 -5 L-6 -5 Z"/></svg>',
       limitup: '<svg viewBox="-7 -7 14 14"><path class="m-limit" d="M0 -6 L6 5 L-6 5 Z"/></svg>',
+      limitdown: '<svg viewBox="-7 -7 14 14"><path class="m-limit dn" d="M0 6 L6 -5 L-6 -5 Z"/></svg>',
       suspend: '<svg viewBox="-7 -7 14 14"><rect class="m-susp" x="-5" y="-5" width="10" height="10"/></svg>',
+      poor: '<svg viewBox="-7 -7 14 14"><circle class="m-susp" r="5"/></svg>',
     }[k]);
     const W = words(R);
-    const kindName = { buy: W.buy, sell: W.sell, limitup: '涨停没买进', suspend: '停牌没成交' };
+    const kindName = { buy: W.buy, sell: W.sell, limitup: '涨停没买进', limitdown: '跌停没卖出', suspend: '停牌，当天作废', poor: '钱不够一手' };
     const btns = vis.map((m) => {
-      const below = m.kind === 'limitup' || (m.t && (m.t.side === 'buy') === (m.t.dir !== -1)); // 买进的标在下面，卖出的标在上面
+      const below = m.kind === 'limitup' || m.kind === 'poor' || (m.t && (m.t.side === 'buy') === (m.t.dir !== -1)); // 买进的标在下面，卖出的标在上面
       const v = K ? (below ? s.low[m.i] : s.high[m.i]) : m.t ? m.t.px : m.kind === 'limitup' ? m.e.px : s.close[m.i];
       const xp = ch.x(m.i - a) / ch.W * 100, yp = (ch.y(v) + (below ? 1 : -1) * (K ? 12 : 9)) / ch.H * 100;
       return '<button type="button" class="mk-btn" data-mk="' + m.id + '" aria-pressed="' + (m.id === S.sel) + '" style="left:' + xp.toFixed(2) + '%;top:' + yp.toFixed(2) + '%" aria-label="' + s.dates[m.i] + ' ' + kindName[m.kind] + '">' + shape(m.kind) + '</button>';
@@ -1086,20 +1091,21 @@
       if (t) return '<tr><td class="num">' + s.dates[t.i] + '</td><td>' + kindName[t.side] + '</td><td class="n">' + pxFmt(s, t.px) + '</td><td class="n">' + nf.format(t.n * (isFut(s) ? 1 : s.lot)) + ' ' + qtyWord(s) + '</td><td class="n">' + nf2.format(t.fee) + '</td><td>' + esc(unitWord(t.why, s)) + '</td></tr>';
       return '<tr><td class="num">' + s.dates[m.i] + '</td><td>' + kindName[m.kind] + '</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>' + esc(m.e.why) + '</td></tr>';
     }).join('');
-    return '<section class="panel trades" aria-labelledby="tr-h"><div class="panel-h"><h2 id="tr-h">买卖点</h2><span class="hint grow">点图上的标记，右边会写清楚为什么在这天买卖。</span>' +
+    const used = ['buy', 'sell'].concat(X.day ? ['limitup', 'limitdown', 'suspend', 'poor'].filter((k) => M.some((m) => m.kind === k)) : s.minute ? [] : ['limitup', 'suspend']);
+    return '<section class="panel trades" aria-labelledby="tr-h"><div class="panel-h">' + (X.day ? '<button class="btn sm" type="button" id="mv-back">' + ic('back') + '回到' + (S.mv.tab === 'swap' ? '这次换仓' : '这天的持仓') + '</button><h2 id="tr-h" tabindex="-1">' + s.name + ' <span class="num muted" style="font-weight:400">' + s.code + '</span></h2><span class="hint grow">这一只的全部买卖。点图上的标记看说明。</span>' : '<h2 id="tr-h">买卖点</h2><span class="hint grow">点图上的标记，右边会写清楚为什么在这天买卖。</span>') +
       '<div class="seg" role="group" aria-label="' + (s.minute ? '看哪一天' : '看哪一年') + '">' + yearBtns + '</div></div>' +
       '<div class="trades-b"><div class="price-area"><div class="px-tools"><div class="seg" role="group" aria-label="画法">' + kindBtns + '</div><div class="seg" role="group" aria-label="一次看多长">' + spanBtns + '</div>' +
       pan(-1, a <= lo, '往前看') + '<span class="num small muted">' + (s.minute ? s.dates[a] + ' 到 ' + s.dates[b].slice(11) : s.dates[a] + ' 到 ' + s.dates[b]) + '</span>' + pan(1, b >= hi, '往后看') + '</div>' +
       '<div class="chart-cap"><span>价格（' + (isFut(s) ? '点' : '元') + '）' + (K ? '　空心：收盘比开盘高，实心：收盘比开盘低' : '') + '</span><span class="legend">' +
-      '<span class="mk">' + shape('buy').replace('<svg', '<svg width="12" height="12"') + W.buy + '</span><span class="mk">' + shape('sell').replace('<svg', '<svg width="12" height="12"') + W.sell + '</span>' +
-      (s.minute ? '' : '<span class="mk">' + shape('limitup').replace('<svg', '<svg width="12" height="12"') + '涨停没买进</span><span class="mk">' + shape('suspend').replace('<svg', '<svg width="12" height="12"') + '停牌没成交</span>') + '</span></div>' +
+      used.map((k) => '<span class="mk">' + shape(k).replace('<svg', '<svg width="12" height="12"') + kindName[k] + '</span>').join('') + '</span></div>' +
       '<div class="plot">' + ch.svg + btns + '</div></div><div class="why" id="why" aria-live="polite">' + whyHtml(M) + '</div></div>' +
       '<details class="tbl-all how"><summary>' + ic('chev') + '用表格看全部 ' + res.trades.length + ' 次买卖' + (M.length > res.trades.length ? '和 ' + (M.length - res.trades.length) + ' 次没成交' : '') + '</summary><div class="tbl-scroll" style="padding:0;background:none"><table class="grid"><thead><tr><th>日期</th><th>动作</th><th class="n">成交价</th><th class="n">数量</th><th class="n">' + feeWord(s) + '（元）</th><th>原因</th></tr></thead><tbody>' + rows + '</tbody></table></div></details></section>';
   }
   function whyHtml(M) {
-    const X = S.result, s = X.cfg.series, res = X.res, R = X.rule, W = words(R);
+    const X = one(), s = X.cfg.series, res = X.res, R = X.rule, W = words(R);
     const m = M.find((x) => x.id === S.sel);
     if (!m) return '<p class="muted">这一段没有买卖。点下面的按钮，跳到离这里最近的一次。</p>' + navMk(!stepTo(M, -1), !stepTo(M, 1));
+    if (X.day) return whyMulti(M, m);
     const q = qtyWord(s), d = (i) => s.dates[i];
     let title, body, dl = '';
     if (m.t) {
@@ -1113,9 +1119,8 @@
       title = shapeSm('limitup') + '涨停没买进';
       body = d(m.e.sig) + ' 这天' + sp(m.e.why) + '，本来第二天开盘' + W.buy + '。可是 ' + d(m.i) + ' 一开盘就涨停（' + pxFmt(s, m.e.px) + ' 元），排队的人太多，按规则算作没买进。这次信号作废，等下一次。';
     } else {
-      title = shapeSm('suspend') + '停牌没成交';
-      const back = s.susp.findIndex((v, i) => i > m.i && !v);
-      body = d(m.e.sig) + ' 这天' + sp(m.e.why) + '，本来第二天开盘' + (m.e.side === 'buy' ? W.buy : W.sell) + '。可是从 ' + d(m.i) + ' 起停牌，没法成交。等到复牌那天（' + d(back) + '）开盘再' + (m.e.side === 'buy' ? W.buy : W.sell) + '。';
+      title = shapeSm('suspend') + '停牌，当天作废';
+      body = d(m.e.sig) + ' 这天' + sp(m.e.why) + '，本来第二天开盘' + (m.e.side === 'buy' ? W.buy : W.sell) + '。可是 ' + d(m.i) + ' 停牌，没法成交。这次信号当天作废，等下一次。';
     }
     return '<div class="w-date">' + d(m.i) + '</div><div class="w-title">' + title + '</div><p>' + esc(body) + '</p>' + (dl ? '<dl>' + dl + '</dl>' : '') +
       navMk(!stepTo(M, -1), !stepTo(M, 1));
@@ -1131,7 +1136,7 @@
   }
   function sp(w) { return /^\d/.test(w) ? ' ' + w : w; }
   function shapeSm(k) {
-    const p = { buy: '<path class="m-buy" d="M0 -6 L6 5 L-6 5 Z"/>', sell: '<path class="m-sell" d="M0 6 L6 -5 L-6 -5 Z"/>', limitup: '<path class="m-limit" d="M0 -6 L6 5 L-6 5 Z"/>', suspend: '<rect class="m-susp" x="-5" y="-5" width="10" height="10"/>' }[k];
+    const p = { buy: '<path class="m-buy" d="M0 -6 L6 5 L-6 5 Z"/>', sell: '<path class="m-sell" d="M0 6 L6 -5 L-6 -5 Z"/>', limitup: '<path class="m-limit" d="M0 -6 L6 5 L-6 5 Z"/>', limitdown: '<path class="m-limit dn" d="M0 6 L6 -5 L-6 -5 Z"/>', suspend: '<rect class="m-susp" x="-5" y="-5" width="10" height="10"/>', poor: '<circle class="m-susp" r="5"/>' }[k];
     return '<svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">' + p + '</svg>';
   }
   function bindResults() {
@@ -1173,13 +1178,141 @@
     const old = $('.trades'); const tmp = document.createElement('div'); tmp.innerHTML = tradesPanel(); old.replaceWith(tmp.firstChild); bindPx();
   }
   function goGroup(g) {
-    const { cfg: { series: s }, res } = S.result;
+    const { cfg: { series: s }, res } = one();
     let i = res.from; while (groupOf(s, i) !== g) i++;
     S.sel = null; setWin(i, S.win.span, i); rerenderTrades(); $('[data-year="' + g + '"]').focus();
   }
   function bindPx() {
-    const s = S.result.cfg.series, a = S.win.a;
+    const s = one().cfg.series, a = S.win.a;
     attachHover('px', S.px.n, S.px.ch, (k) => { const i = a + k; return '<b>' + s.dates[i] + '</b><br>' + (s.susp[i] ? '停牌' : '开 ' + pxFmt(s, s.open[i]) + '　收 ' + pxFmt(s, s.close[i]) + '<br>高 ' + pxFmt(s, s.high[i]) + '　低 ' + pxFmt(s, s.low[i])); });
+  }
+
+  // ---------- 3b 看结果：写 Python、多只股票 ----------
+  const KINDS = { '开盘在涨停价，买不进': 'limitup', '开盘在跌停价，卖不出': 'limitdown', '停牌，当天作废': 'suspend', '钱不够买一手': 'poor' };
+  const RJ = { limitup: '涨停，没买到', limitdown: '跌停，没卖出', suspend: '停牌，当天作废', poor: '钱不够一手，没买' };
+  function openMulti() {
+    const D = window.ZSMULTI, days = [], at = {};
+    D.trades.forEach((t) => {
+      if (t.status === 'adjust') return;
+      if (!at[t.i]) days.push(at[t.i] = { i: t.i, sell: [], buy: [], miss: [], gone: [] });
+      (t.status === 'rejected' ? at[t.i].miss : t.status === 'delisted' ? at[t.i].gone : at[t.i][t.side]).push(t);
+    });
+    S.result = { multi: true, D, days }; S.demo = false; S.one = null; S.mode = 'py';
+    const k = days.findIndex((d) => d.miss.length);
+    S.mv = { tab: 'swap', k: Math.max(0, k), day: days[Math.max(0, k)].i, focus: null };
+    S.py = Object.assign(pyDoc('pick'), { src: D.src, base: D.src, name: D.title + '.py', from: D.dates[0], to: D.dates[D.dates.length - 1], capital: D.cash });
+  }
+  const nameOf = (c) => S.result.D.names[c];
+  // 某天收盘后（before 为真时：开盘前）手里有什么。pos 只记有变化的那些天
+  function posAt(i, before) { const P = S.result.D.pos; let r = [0, [], S.result.D.cash]; for (const p of P) { if (before ? p[0] >= i : p[0] > i) break; r = p; } return r; }
+  const stockBtn = (c, i) => '<button type="button" class="btn link" data-stock="' + c + '" data-at="' + i + '">' + nameOf(c) + '</button>' + (nameOf(c) === c ? '' : ' <span class="num xs faint">' + c + '</span>');
+  const gain = (v) => (v == null ? '—' : '<span class="' + (v >= 0 ? 'g-up' : 'g-dn') + '">' + (v > 0 ? '+' : v < 0 ? '−' : '') + nf.format(Math.abs(v)) + '</span>');
+  const wan = (v) => nf.format(Math.round(v)) + ' 元';
+  const total = (a, k) => a.reduce((x, t) => x + t[k], 0);
+  function missText(t) {
+    const k = KINDS[t.note], n = nf2.format(t.open || 0);
+    return { limitup: '开盘就在涨停价 ' + n + ' 元，买不进。', limitdown: '开盘就在跌停价 ' + n + ' 元，卖不出，继续拿着。',
+      suspend: (t.side === 'buy' ? '这天买不了，这一单不留到第二天。' : '这天卖不了，继续拿着。这一单不留到第二天。'), poor: '剩下的钱不够买一手。一手 100 股约需 ' + wan((t.open || 0) * 100) + '。' }[k];
+  }
+  function renderMulti() {
+    const X = S.result, D = X.D, s = D.sum, H = D.health, B = D.bench, end = D.dates.length - 1, d = D.dates;
+    head('看结果', esc(D.title) + '（写 Python） · ' + d[0] + ' 到 ' + d[end] + ' · 本金 ' + nf.format(D.cash) + ' 元',
+      '<button class="btn" type="button" data-code="1">' + ic('back') + '改代码</button><button class="btn primary" type="button" id="save-m">' + ic('save') + '存到我的记录</button>');
+    const ok = D.trades.filter((t) => t.status === 'filled'), buys = ok.filter((t) => t.side === 'buy').length, miss = D.trades.filter((t) => t.status === 'rejected').length;
+    const figs = fig('总收益', pct(s.ret, true), '<span class="nw">' + nf.format(D.cash) + ' 元</span>最后变成 <span class="nw">' + wan(s.final) + '</span>（最后一天还拿着 ' + posAt(end)[1].length + ' 只，按收盘价算）。') +
+      (B ? fig(B.name, pct(B.ret, true), '脚本里写的比较对象，同一段时间的涨跌。') : fig('比较对象', '—', '脚本里没写和谁比。写上 <code>set_benchmark</code> 就会比。')) +
+      fig('平均每年', pct(s.annual, true), '也叫「年化」：如果每年都按同样的速度涨跌，平均一年是这么多。') +
+      fig('最多从高点回落', pct(s.dd), '从最高的 <span class="nw">' + wan(D.equity[s.from]) + '</span>跌到 <span class="nw">' + wan(D.equity[s.to]) + '</span>，发生在 <span class="nw">' + ym(d[s.from]) + ' 到 ' + ym(d[s.to]) + '</span>。') +
+      fig('买卖次数', ok.length + '<small>次</small>', '买 ' + buys + ' 次，卖 ' + (ok.length - buys) + ' 次，分在 ' + X.days.length + ' 天里。另有 ' + miss + ' 次没成交。') +
+      fig('交易成本', nf.format(s.fees + s.slip) + '<small>元</small>', '佣金和印花税 <span class="nw">' + wan(s.fees) + '</span>，滑点约 <span class="nw">' + wan(s.slip) + '</span>。');
+    const eq = lineChart({ id: 'eq', w: 720, h: 300, dates: d, label: '资金变化（示例）', base: D.cash,
+      series: (B ? [{ vals: B.vals, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: B.name, sub: pct(B.ret, true) }] : []).concat([{ vals: D.equity, color: 'var(--series-1)', w: 2, label: '这个脚本', sub: pct(s.ret, true) }]),
+      band: { from: s.from, to: s.to, label: '最多回落 ' + pct(s.dd) }, yfmt: (v) => (v / 10000).toFixed(v % 10000 ? 1 : 0) + ' 万' });
+    const items = H.items.map((c) => '<li class="h-item"><h3>' + c.title + '</h3>' + stateChip(c.status) + '<p>' + esc(c.text) + '</p></li>').join('');
+    const gone = D.trades.filter((t) => t.status === 'delisted');
+    $('#content').innerHTML = '<div class="res-top"><section class="panel" aria-labelledby="fig-h"><h2 class="sr-only" id="fig-h">主要数字</h2><div class="figs">' + figs + '</div>' +
+      '<div class="chart-wrap"><div class="chart-cap"><span>资金变化（元）<a class="btn link xs" href="#tr-h" data-jump="mv" style="margin-left:10px">往下看每次换仓 ↓</a></span></div>' + eq.svg + '</div>' +
+      '<p class="limit-note">' + ic('info') + '<span>持有期间有 ' + D.trades.filter((t) => t.status === 'adjust').length + ' 次除权：分红和送股都折成股数，没有扣红利税。' + (gone.length ? '有 ' + gone.length + ' 次手里的股票退市了，按最后一个收盘价折成现金，一共 ' + wan(total(gone, 'amt')) + '；按 0 算的话，期末会更少。' : '') + '</span></p></section>' +
+      '<section class="panel health" aria-labelledby="hc-h"><div class="panel-h"><h2 id="hc-h">体检</h2><span class="grow"></span><span class="h-score">能检查的 <span class="num">' + H.n + '</span> 项里通过 <span class="num">' + H.passed + '</span> 项</span>' + (H.made ? '' : '<p class="h-lost">这个脚本在这段时间没赚钱</p>') + '</div>' +
+      '<p class="h-fixed">历史结果不代表以后，体检只说明这个结果有多可靠，不说该不该买。</p><ul class="h-list">' + items + '</ul></section></div><div id="mv"></div>';
+    attachHover('eq', d.length, eq, (i) => '<b>' + d[i] + '</b><br>这个脚本 ' + wan(D.equity[i]) + (B ? '<br>' + B.name + ' 折算 ' + wan(B.vals[i]) : ''));
+    bindResults(); const old = $('#content').onclick; $('#content').onclick = (e) => { if (!clickMulti(e)) old(e); };
+    $('#content').onchange = (e) => { if (e.target.id === 'mv-day' && e.target.value) { S.mv.day = nearDay(e.target.value); drawMulti('#mv-day'); } };
+    $('#save-m').onclick = () => toast('设计稿里先不存。');
+    drawMulti();
+  }
+  function nearDay(v) { const d = S.result.D.dates; let i = d.length - 1; while (i > 0 && d[i] > v) i--; return i; }
+  function drawMulti(focus) {
+    const V = S.mv, box = $('#mv');
+    if (S.one) { box.innerHTML = tradesPanel(); bindPx(); } else {
+      const tabs = [['swap', '每次换仓'], ['hold', '某天手里有什么']].map((t) => '<button type="button" data-mv="' + t[0] + '" aria-pressed="' + (V.tab === t[0]) + '">' + t[1] + '</button>').join('');
+      box.innerHTML = '<section class="panel trades" aria-labelledby="tr-h"><div class="panel-h"><h2 id="tr-h" tabindex="-1">买卖和持仓</h2><div class="seg" role="group" aria-label="看什么">' + tabs + '</div><span class="hint grow">点股票名，看它的 K 线和买卖点。</span></div>' + (V.tab === 'swap' ? swapHtml() : holdHtml()) + '</section>';
+      const on = $('.sw-list [aria-current]'); if (on) { const l = $('.sw-list'); l.scrollTop = on.offsetTop - l.clientHeight / 2; }
+    }
+    if (focus && $(focus)) $(focus).focus({ preventScroll: true });
+  }
+  function swapHtml() {
+    const X = S.result, D = X.D, V = S.mv, x = X.days[V.k], d = D.dates, before = {};
+    posAt(x.i, true)[1].forEach((p) => { before[p[0]] = p; });
+    const after = {}, end = posAt(x.i); end[1].forEach((p) => { after[p[0]] = p; });
+    const list = X.days.map((g, k) => '<li><button type="button" data-swap="' + k + '"' + (k === V.k ? ' aria-current="true"' : '') + '><b class="num">' + d[g.i] + '</b><span class="small muted">' + (g.buy.length + g.sell.length + g.miss.length ? '买 ' + g.buy.length + ' 只，卖 ' + g.sell.length + ' 只' : g.gone.length + ' 只退市') + '</span>' + (g.miss.length ? '<span class="tag sample">' + g.miss.length + ' 只没成交</span>' : '') + '</button></li>').join('');
+    const act = (t) => (t.side === 'buy' ? (before[t.code] ? '加仓' : '买进') : after[t.code] ? '减仓' : '全部卖出');
+    const row = (t) => '<tr><td>' + stockBtn(t.code, t.i) + '</td><td>' + act(t) + '</td><td class="n num">' + nf2.format(t.px) + '</td><td class="n num">' + nfQ(t.q) + '</td><td class="n num">' + nf.format(t.amt) + '</td><td class="n num">' + nf2.format(t.fee) + '</td><td class="n num">' + gain(t.pnl) + '</td></tr>';
+    const group = (name, n, rows) => (n ? '<tr class="g-h"><th colspan="7" scope="rowgroup">' + name + ' <span class="num">' + n + '</span> 只</th></tr>' + rows : '');
+    const miss = x.miss.map((t) => { const k = KINDS[t.note]; return '<tr><td>' + stockBtn(t.code, t.i) + '</td><td colspan="6"><span class="miss">' + shapeSm(k) + '<b>' + RJ[k] + '</b></span> ' + missText(t) + '</td></tr>'; }).join('');
+    const say = [x.sell.length ? '卖出 ' + x.sell.length + ' 只，收回 ' + wan(total(x.sell, 'amt') - total(x.sell, 'fee')) : '', x.buy.length ? '买进 ' + x.buy.length + ' 只，用了 ' + wan(total(x.buy, 'amt') + total(x.buy, 'fee')) : '', x.gone.length ? x.gone.length + ' 只退市' : '', x.miss.length ? x.miss.length + ' 只没成交' : ''].filter(Boolean).join('；');
+    return '<div class="sw"><ol class="sw-list" aria-label="有买卖的日子">' + list + '</ol><div class="sw-b"><div class="sw-h"><h3 class="num" id="sw-day" tabindex="-1">' + d[x.i] + '</h3><span class="grow"></span>' +
+      '<button class="btn sm" type="button" data-sw="-1"' + (V.k ? '' : ' disabled') + '>上一次</button><button class="btn sm" type="button" data-sw="1"' + (V.k < X.days.length - 1 ? '' : ' disabled') + '>下一次</button></div>' +
+      '<p class="small">' + say + '。收盘时手里 ' + end[1].length + ' 只，现金 ' + wan(end[2]) + '。<button type="button" class="btn link" data-hold="' + x.i + '">看这天的持仓</button></p>' +
+      '<table class="grid sw-t"><thead><tr><th>股票</th><th>动作</th><th class="n">成交价</th><th class="n">股数</th><th class="n">金额（元）</th><th class="n">费用（元）</th><th class="n">这笔赚亏（元）</th></tr></thead><tbody>' +
+      group('没成交', x.miss.length, miss) + group('退市', x.gone.length, x.gone.map((t) => '<tr><td>' + stockBtn(t.code, t.i) + '</td><td colspan="5">按最后一个收盘价 ' + nf2.format(t.px) + ' 元折成现金 ' + wan(t.amt) + '。实际能不能按这个价卖掉说不准。</td><td class="n num">' + gain(t.pnl) + '</td></tr>').join('')) + group('卖出', x.sell.length, x.sell.map(row).join('')) + group('买进', x.buy.length, x.buy.map(row).join('')) + '</tbody></table></div></div>';
+  }
+  const nfQ = (q) => new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(q);
+  function holdHtml() {
+    const X = S.result, D = X.D, i = S.mv.day, d = D.dates, P = posAt(i), all = D.equity[i];
+    const rows = P[1].map((p) => { const b = D.bars[p[0]][i], stop = !Array.isArray(b), c = stop ? b : b[3]; return { p, stop, c, v: p[1] * c }; }).sort((a, b) => b.v - a.v);
+    const share = (v) => (v / all * 100).toFixed(1) + '%';
+    const next = X.days.find((g) => g.i > i), prev = X.days.filter((g) => g.i < i).pop();
+    return '<div class="hold"><div class="px-tools"><label class="small" for="mv-day">哪一天</label><input type="date" class="num" id="mv-day" value="' + d[i] + '" min="' + d[0] + '" max="' + d[d.length - 1] + '">' +
+      '<button class="btn sm" type="button" data-day="' + (i - 1) + '" id="d-prev"' + (i ? '' : ' disabled') + '>前一天</button><button class="btn sm" type="button" data-day="' + (i + 1) + '" id="d-next"' + (i < d.length - 1 ? '' : ' disabled') + '>后一天</button><span class="grow"></span>' +
+      '<button class="btn sm" type="button" id="s-prev"' + (prev ? ' data-day="' + prev.i + '"' : ' disabled') + '>上一次换仓</button><button class="btn sm" type="button" id="s-next"' + (next ? ' data-day="' + next.i + '"' : ' disabled') + '>下一次换仓</button></div>' +
+      '<p class="small">' + d[i] + ' 收盘时一共 <b class="num">' + wan(all) + '</b>：' + (rows.length ? rows.length + ' 只股票 ' + wan(all - P[2]) + '，' : '没有股票，') + '现金 ' + wan(P[2]) + '。</p>' +
+      '<table class="grid"><thead><tr><th>股票</th><th>哪天买的</th><th class="n">股数</th><th class="n">平均买价</th><th class="n">收盘价</th><th class="n">值多少（元）</th><th class="n">占全部的钱</th><th class="n">现在赚亏（元）</th></tr></thead><tbody>' +
+      rows.map((r) => '<tr><td>' + stockBtn(r.p[0], i) + (r.stop ? ' <span class="tag outline">停牌，按停牌前收盘价算</span>' : '') + '</td><td class="num">' + d[r.p[3]] + '</td><td class="n num">' + nfQ(r.p[1]) + '</td><td class="n num">' + nf2.format(r.p[2]) + '</td><td class="n num">' + nf2.format(r.c) + '</td><td class="n num">' + nf.format(r.v) + '</td><td class="n num">' + share(r.v) + '</td><td class="n num">' + gain(r.v - r.p[1] * r.p[2]) + '</td></tr>').join('') +
+      '<tr><td>现金</td><td></td><td></td><td></td><td></td><td class="n num">' + nf.format(P[2]) + '</td><td class="n num">' + share(P[2]) + '</td><td></td></tr></tbody></table>' +
+      '<p class="xs faint">「现在赚亏」没扣买进时的佣金。遇到除权，股数和平均买价会一起折算，所以股数可能不是整百。</p></div>';
+  }
+  function openStock(c, at) {
+    const D = S.result.D, B = D.bars[c], f = (k) => B.map((b) => (Array.isArray(b) ? b[k] : b)), T = D.trades.filter((t) => t.code === c);
+    const series = { name: D.names[c], code: c, kind: '股票', tick: 0.01, lot: 1, dates: D.dates, open: f(0), high: f(1), low: f(2), close: f(3), susp: B.map((b) => !Array.isArray(b)) };
+    const mk = (t) => ({ i: t.i, side: t.side, dir: 1, px: t.px, n: t.q, q: t.q, fee: t.fee, raw: t.open, why: t.why, pnl: t.pnl, gone: t.status === 'delisted' });
+    S.one = { day: true, rule: { template: 'buyHold', series: '示例股票 A', params: {} }, cfg: { series }, res: { from: 0, to: D.dates.length - 1, trades: T.filter((t) => t.status === 'filled' || t.status === 'delisted').map(mk), events: T.filter((t) => t.status === 'rejected').map((t) => ({ type: KINDS[t.note], i: t.i, why: missText(t), px: t.open, src: t.why })) } };
+    S.win = null; const M = markers(), m = M.find((x) => x.i === at) || M.filter((x) => x.i <= at).pop(); S.sel = m ? m.id : null;
+  }
+  function whyMulti(M, m) {
+    const s = one().cfg.series, t = m.t, W = { buy: '买入', sell: '卖出' }, k = M.indexOf(m), src = t ? t.why : m.e.src;
+    if (t && t.gone) return '<div class="w-date num">' + s.dates[m.i] + '</div><div class="w-title">' + shapeSm('sell') + '退市</div><p>这只股票退市了，按最后一个收盘价 ' + nf2.format(t.px) + ' 元折成现金 ' + wan(t.px * t.q) + '。实际能不能按这个价卖掉说不准。</p>' + navMk(!M[k - 1], !M[k + 1]);
+    const line = '<button type="button" class="btn link" data-code="' + /\d+/.exec(src)[0] + '">' + src + '</button>';
+    return '<div class="w-date num">' + s.dates[m.i] + '</div><div class="w-title">' + shapeSm(m.kind) + (t ? W[t.side] : RJ[m.kind]) + '</div><p>' +
+      (t ? '开盘按 ' + nf2.format(t.px) + ' 元' + W[t.side] + ' ' + nfQ(t.q) + ' 股，' + (t.side === 'buy' ? '佣金 ' : '佣金和印花税 ') + nf2.format(t.fee) + ' 元。' : m.e.why) + '</p><p>是' + line + '下的单。</p>' +
+      (t ? '<dl><dt>当天开盘价</dt><dd>' + nf2.format(t.raw) + '</dd><dt>算上滑点的成交价</dt><dd>' + nf2.format(t.px) + '</dd><dt>成交金额</dt><dd>' + wan(t.px * t.q) + '</dd>' + (t.pnl != null ? '<dt>这笔赚亏</dt><dd>' + gain(t.pnl) + ' 元</dd>' : '') + '</dl>' : '') +
+      '<button type="button" class="btn sm" data-swapday="' + m.i + '">看这天的整次换仓</button>' + navMk(!M[k - 1], !M[k + 1]);
+  }
+  function clickMulti(e) {
+    if (e.target.closest('[data-jump="mv"]')) { e.preventDefault(); $('#mv').scrollIntoView({ block: 'start' }); $('#tr-h').focus({ preventScroll: true }); return true; }
+    const b = e.target.closest('button'), V = S.mv, X = S.result; if (!b) return false;
+    const D = b.dataset;
+    if (D.code) { S.mode = 'py'; location.hash = '#/rules'; if (+D.code > 1) setTimeout(() => goLine(+D.code), 80); return true; }
+    if (D.stock) { V.focus = '[data-stock="' + D.stock + '"]'; openStock(D.stock, +D.at); drawMulti('#mv-back'); return true; }
+    if (b.id === 'mv-back') { S.one = null; drawMulti(V.focus); return true; }
+    if (D.mv) { V.tab = D.mv; drawMulti('[data-mv="' + D.mv + '"]'); return true; }
+    const go = (k, f) => { S.one = null; V.tab = 'swap'; V.k = k; V.day = X.days[k].i; drawMulti(f); return true; };
+    if (D.swap) return go(+D.swap, '[data-swap="' + D.swap + '"]');
+    if (D.sw) { const k = V.k + +D.sw; go(k, '[data-sw="' + D.sw + '"]'); if ($('[data-sw="' + D.sw + '"]').disabled) $('#sw-day').focus(); return true; }
+    if (D.swapday) return go(X.days.findIndex((g) => g.i === +D.swapday), '#sw-day');
+    if (D.hold) { V.tab = 'hold'; V.day = +D.hold; drawMulti('#mv-day'); return true; }
+    if (D.day) { V.day = +D.day; const id = '#' + b.id; drawMulti(id); if ($(id).disabled) $('#mv-day').focus(); return true; }
+    return false;
   }
 
   // ---------- 4 我的记录 ----------
@@ -1300,6 +1433,7 @@
     history.replaceState(null, '', location.pathname + location.search + '#/rules');
   }
   if (!firstRun) { S.result = compute(S.rule); seedRecords(); }
+  if (params.get('state') === 'multi') { openMulti(); history.replaceState(null, '', location.pathname + location.search + '#/results'); }
   if (minuteDemo) {
     const s = DATA.byName['示例股指期货（1 分钟）'];
     S.result = compute(Object.assign(defaultRule(), { series: s.name, capital: 2000000, from: s.dates[0], to: s.dates[s.dates.length - 1], fees: feeInputs(s) }));

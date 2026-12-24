@@ -68,7 +68,7 @@ def test_suspended_day_voids_pending_order(mcon):
                 ctx.buy(self.code, "停牌前最后一分钟下单")
 
     res = Engine(m, OneShot({"code": "DEMOB"})).run()
-    assert [(t.t, t.note) for t in res.trades] == [(stop[0], "停牌，没成交")]
+    assert [(t.t, t.note) for t in res.trades] == [(stop[0], "停牌，当天作废")]
 
 
 def test_limits_and_prices_come_from_daily(mcon):

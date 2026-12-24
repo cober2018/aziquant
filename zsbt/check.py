@@ -398,6 +398,12 @@ def check_ledger(con, trades, equity, cash: float, costs: dict | None = None) ->
             if status == "adjust":
                 continue
             b, at = bars.get((code, d)), f"{d} {code}"
+            if status == "delisted":
+                if any(c == code and x >= d for c, x in bars) or abs(n - qty.get(code, 0.0)) > 1e-6 or px != last.get(code):
+                    bad.append(f"{at} 退市折现金不对")
+                money += n * px
+                qty.pop(code, None)
+                continue
             lot, *_, tplus, _, stamp, _ = KIND[kind[code]]
             rb, rs, mn, slip, slip_abs, fixed = costs[kind[code]]
             shut = b is None or (b[3] is not None and side == "buy" and b[0] >= b[3] - EPS) \

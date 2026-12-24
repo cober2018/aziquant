@@ -101,6 +101,25 @@ def undefined(src: str, tree: ast.AST) -> list[Issue]:
             for n, ln, where in used if n not in known]
 
 
+PER_STOCK = {"attribute_history", "get_price", "get_bars", "history", "get_valuation"}
+LOOPS = (ast.For, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def one_by_one(tree: ast.AST) -> list[Issue]:
+    """从全市场里选、又在循环里一只一只取数的地方。能跑，只是慢。"""
+    if not {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} & {"get_all_securities", "get_fundamentals"}:
+        return []
+    out = []
+    for loop in (n for n in ast.walk(tree) if isinstance(n, LOOPS)):
+        targets = [loop.target] if isinstance(loop, ast.For) else [g.target for g in loop.generators]
+        each = {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+        for n in ast.walk(loop):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in PER_STOCK \
+                    and any(isinstance(a, ast.Name) and a.id in each for a in n.args + [k.value for k in n.keywords]):
+                out.append(Issue(n.lineno, "在循环里一只一只取数。用 history 一次取多只会快很多", warn=True))
+    return out
+
+
 def check(src: str) -> list[Issue]:
     try:
         tree = ast.parse(src)
@@ -134,7 +153,7 @@ def check(src: str) -> list[Issue]:
             at = at or (n.args[i] if len(n.args) > i else None)
             if isinstance(at, ast.Constant) and isinstance(at.value, str) and phase_of(at.value) is None:
                 out.append(Issue(at.lineno, need_minutes(at.value), time=at.value))
-    out += undefined(src, tree)
+    out += undefined(src, tree) + one_by_one(tree)
     if not own & {"initialize", "handle_data"}:
         out.append(Issue(1, "没找到 initialize 或 handle_data，软件不知道从哪里开始运行"))
     seen, uniq = set(), []

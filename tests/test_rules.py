@@ -80,7 +80,7 @@ def test_suspended_day_no_fill_and_order_not_carried():
     bars = {d: flat() for d in D}
     bars[D[1]] = flat(suspended=True)
     res = Engine(mk(bars, times=D), Script("X", {0: [("buy", {})]}), cash=100_000, costs=NOSLIP).run()
-    assert rejects(res) == ["停牌，没成交"] and not fills(res)
+    assert rejects(res) == ["停牌，当天作废"] and not fills(res)
 
 
 def test_t_plus_one_stock_vs_t_plus_zero_cb():

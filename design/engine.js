@@ -272,8 +272,8 @@
         const openSide = pending.side === 'buy';
         const actBuy = openSide ? dir > 0 : dir < 0; // 实际是买进还是卖出
         if (s.susp[i]) {
-          if (!pending.flagged) events.push({ type: 'suspend', i, side: pending.side, sig: pending.i, why: pending.why });
-          pending.flagged = true;
+          events.push({ type: 'suspend', i, side: pending.side, sig: pending.i, why: pending.why });
+          pending = null; // 停牌，当天作废
         } else if (actBuy && s.limit && s.kind !== 'ETF' && i > 0 && raw >= +roundTo(s.close[i - 1] * (1 + s.limit), s.tick).toFixed(4) - s.tick / 2) {
           events.push({ type: 'limitup', i, side: pending.side, sig: pending.i, why: pending.why, px: raw });
           pending = null;

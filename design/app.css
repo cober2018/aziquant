@@ -596,3 +596,21 @@ code { font-family: var(--mono); font-size: 0.95em; color: var(--text); }
 .gloss dl.fn { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
 .gloss .fn dt { font-weight: 400; overflow-wrap: anywhere; }
 .py-set .mem { font-weight: 400; line-height: 1.5; }
+
+/* ---------- 多只股票：每次换仓、某天持仓 ---------- */
+.m-limit.dn { stroke: var(--down); }
+.g-up { color: var(--up); }
+.g-dn { color: var(--down); }
+.sw { display: grid; grid-template-columns: 236px minmax(0, 1fr); }
+.sw-list { list-style: none; margin: 0; padding: var(--s-1); height: 0; min-height: 100%; overflow: auto; border-right: 1px solid var(--border); position: relative; }
+.sw-list button { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s-2); padding: 7px var(--s-3); border: 0; border-radius: var(--r-2); background: none; text-align: left; color: inherit; cursor: pointer; }
+.sw-list button:hover { background: var(--surface-2); }
+.sw-list button[aria-current] { background: var(--primary-soft); }
+.sw-b, .hold { padding: var(--s-3) var(--panel-pad); min-width: 0; display: flex; flex-direction: column; gap: var(--s-2); }
+.sw-b { min-height: 430px; }
+.sw-h { display: flex; align-items: center; gap: var(--s-2); }
+.sw-h .grow, .hold .grow { flex: 1; }
+.sw-h h3 { font-size: var(--fs-lg); }
+.sw-t .g-h th { background: var(--surface-2); color: var(--text-2); }
+.miss { display: inline-flex; align-items: center; gap: 5px; margin-right: 4px; }
+.hold input[type="date"] { width: 150px; }

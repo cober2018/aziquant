@@ -69,7 +69,7 @@ def test_rejections_are_exercised(con):
                 ctx.buy(self.code, "停牌前一天下单")
 
     res = Engine(m, OneShot({"code": "DEMOB"})).run()
-    assert [t.note for t in res.trades if t.status == "rejected"] == ["停牌，没成交"]
+    assert [t.note for t in res.trades if t.status == "rejected"] == ["停牌，当天作废"]
     notes = set()
     for code in ("DEMOA", "DEMOB"):
         m = market.load(con, code)

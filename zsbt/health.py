@@ -68,21 +68,49 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
     costs = _costs_for(market, costs)
     code = params["code"]
     spec = market.specs[code]
-    res, s = _run(market, template, params, cash, costs, start, end, lots)
-    trips = round_trips(res, market)
-    ok = s.total_return > 0
-    items: list[Item] = []
+
+    def run(change=None, a=start, b=end, doubled=False):
+        r, sm = _run(market, template, {**params, **(change or {})}, cash, costs.doubled() if doubled else costs, a, b, lots)
+        return r, sm, round_trips(r, market)
+
+    first = run()
+    s = first[1]
 
     # 1 跑赢一直拿着不动了吗
     _, bh = _run(market, "buy_hold", {"code": code}, cash, costs, start, end, lots)
     how = f"同样最多 {lots} 手、名义金额不超过本金，一直做多主力连续" if spec.kind == "future" else "第一天开盘买入一直拿到最后"
     same = template == "buy_hold"
-    items.append(Item("hold", "跑赢一直拿着不动了吗", NA if same else PASS if s.total_return >= bh.total_return else FAIL,
+    hold = Item("hold", "跑赢一直拿着不动了吗", NA if same else PASS if s.total_return >= bh.total_return else FAIL,
                       "这个规则就是一直拿着，不用和自己比。" if same else
                       f"这个规则总收益 {_pct(s.total_return)}，最多回落 {_pct(s.max_drawdown)}；"
                       f"{how}总收益 {_pct(bh.total_return)}，最多回落 {_pct(bh.max_drawdown)}。",
                       {"rule": s.total_return, "hold": bh.total_return,
-                       "rule_dd": s.max_drawdown, "hold_dd": bh.max_drawdown}))
+                       "rule_dd": s.max_drawdown, "hold_dd": bh.max_drawdown})
+    cls = strategies.TEMPLATES[template]
+    numbers = {n: params.get(n, getattr(cls, "defaults", {}).get(n)) for n in getattr(cls, "numeric", ())}
+    return _judge(run, first, hold, numbers, spec.stamp, "这个规则没有可以改的数字。")
+
+
+def check_script(run, first, numbers: dict, bench: tuple[str, float, float] | None) -> Health:
+    """写 Python 的体检。run(改动的参数, 开始, 结束, 成本翻倍) → (结果, 汇总, 完整交易)；bench：(名称, 总收益, 最多回落)。"""
+    s = first[1]
+    title = "跑赢你写的那个比较对象了吗"
+    if bench is None:
+        hold = Item("hold", title, NA, "脚本里没写和谁比。写上 set_benchmark('代码')，这里就会比。",
+                    {"rule": s.total_return, "hold": None, "rule_dd": s.max_drawdown, "hold_dd": None})
+    else:
+        name, ret, dd = bench
+        hold = Item("hold", title, PASS if s.total_return >= ret else FAIL,
+                    f"这个脚本总收益 {_pct(s.total_return)}，最多回落 {_pct(s.max_drawdown)}；"
+                    f"同一段时间{name}涨跌 {_pct(ret)}，最多回落 {_pct(dd)}。",
+                    {"rule": s.total_return, "hold": ret, "rule_dd": s.max_drawdown, "hold_dd": dd})
+    return _judge(run, first, hold, numbers, True, "脚本开头没有写成「大写名字 = 数字」的参数，没有可以改的数字。")
+
+
+def _judge(run, first, hold: Item, numbers: dict, stamp: bool, no_numbers: str) -> Health:
+    res, s, trips = first
+    ok = s.total_return > 0
+    items = [hold]
 
     # 2 去掉赚得最多的三笔，还剩多少
     if len(trips) < MIN_TRIPS_TOP3:
@@ -98,20 +126,18 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
     items.append(Item("top3", "去掉赚得最多的三笔，还剩多少", st, text, {"trips": len(trips), "rest": rest}))
 
     # 3 参数改一点点，结果还在吗
-    cls = strategies.TEMPLATES[template]
     variants = []
-    for name in getattr(cls, "numeric", ()):
-        v = params.get(name, getattr(cls, "defaults", {}).get(name))
+    for name, v in numbers.items():
         if not v:
             continue  # 0 表示这一项没用上
         d = max(1, round(abs(v) * PARAM_STEP))
         for nv in (v - d, v + d):
             if nv > 0:
-                variants.append((name, nv, _run(market, template, {**params, name: nv}, cash, costs, start, end, lots)[1].total_return))
+                variants.append((name, nv, run({name: nv})[1].total_return))
     if not ok:
         st, text = NA, "原结果没赚钱，这项不用看。"
     elif not variants:
-        st, text = NA, "这个规则没有可以改的数字。"
+        st, text = NA, no_numbers
     else:
         lo, hi = min(v[2] for v in variants), max(v[2] for v in variants)
         st = PASS if lo > 0 else FAIL
@@ -127,8 +153,8 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
         mid = len(days) // 2
         halves = []
         for a, b in ((days[0], days[mid - 1]), (days[mid], days[-1])):
-            r, hs = _run(market, template, params, cash, costs, a, b, lots)
-            halves.append((a, b, hs.total_return, len(round_trips(r, market))))
+            _, hs, ts = run(None, a, b)
+            halves.append((a, b, hs.total_return, len(ts)))
         if any(h[3] < MIN_TRIPS_HALF for h in halves):
             st = FEW
             text = f"前后两半的完整交易分别是 {halves[0][3]} 笔和 {halves[1][3]} 笔，有一半少于 {MIN_TRIPS_HALF} 笔，看不出来。"
@@ -140,11 +166,11 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
                       {"halves": [{"from": str(a), "to": str(b), "return": r, "trips": n} for a, b, r, n in halves]}))
 
     # 5 交易成本翻倍
-    _, dbl = _run(market, template, params, cash, costs.doubled(), start, end, lots)
+    dbl = run(doubled=True)[1]
     if not ok:
         st, text = NA, "原结果没赚钱，这项不用看。"
     else:
         st = PASS if dbl.total_return > 0 else FAIL
-        text = f"佣金{'、印花税' if spec.stamp else ''}、滑点都翻倍后，总收益从 {_pct(s.total_return)} 变成 {_pct(dbl.total_return)}。"
+        text = f"佣金{'、印花税' if stamp else ''}、滑点都翻倍后，总收益从 {_pct(s.total_return)} 变成 {_pct(dbl.total_return)}。"
     items.append(Item("costs", "交易成本翻倍，还剩多少", st, text, {"doubled": dbl.total_return}))
     return Health(ok, items)

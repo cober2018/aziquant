@@ -90,7 +90,7 @@ class Trade:
     t: T
     code: str
     side: str  # buy / sell / adjust
-    status: str  # filled 成交 / rejected 没成交 / adjust 除权换月 / expired 回测结束没机会成交
+    status: str  # filled 成交 / rejected 没成交 / adjust 除权换月 / delisted 退市折成现金 / expired 回测结束没机会成交
     reason: str
     signal_t: T | None = None
     price: float = 0.0
@@ -267,7 +267,7 @@ class Engine:
         tr = Trade(t, o.code, o.side, "rejected", o.reason, o.signal_t)
         b = self.market.tradable(o.code, t)
         if b is None:
-            tr.note = "停牌，没成交"
+            tr.note = "停牌，当天作废"
             return tr
         if b.no_trade:
             tr.price, tr.note = b.open, "这一分钟没有人成交，没买卖到"

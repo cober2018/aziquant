@@ -78,7 +78,8 @@ def rebalance(context):
         order_target_value(stock, each)
     log.info('换仓完成，每只约 %d 元' % each)
 `;
-  const PICK = `# 全市场选股：每月选出最近涨得最多的几只，平均分钱
+  const PICK = `# 每月追涨 20 只：每月第一个交易日，换成最近 20 天涨得最多的 20 只
+# 这个例子用来看追涨会怎样，不是推荐
 
 from datetime import timedelta
 
@@ -100,12 +101,16 @@ def pick(context):
     now = get_current_data()
     codes = [s for s in info.index if not now[s].paused and not now[s].is_st]
     close = history(DAYS + 1, '1d', 'close', codes)
+    if len(close) < DAYS + 1:
+        return None      # 数据还不够长，这个月先不动
     change = close.iloc[-1] / close.iloc[0] - 1
     return list(change.dropna().sort_values(ascending=False).index[:COUNT])
 
 
 def rebalance(context):
     chosen = pick(context)
+    if chosen is None:
+        return
     for stock in list(context.portfolio.positions):
         if stock not in chosen:
             order_target(stock, 0)
@@ -137,7 +142,8 @@ def rebalance(context):
   const EXAMPLES = {
     ma: { name: '单只均线', blurb: '一只股票，看两条均线买卖', capital: 10000, codes: 1 },
     equal: { name: '多只等权换仓', blurb: '几只股票，每月调到一样多的钱', capital: 200000, codes: 4, src: EQ },
-    pick: { name: '全市场选股', blurb: '从所有股票里选，每月换一次', capital: 1000000, codes: 5000, src: PICK },
+    pick: { name: '每月追涨 20 只', blurb: '看追涨会怎样，不是推荐', capital: 1000000, codes: 5000, src: PICK },
+    fall: { name: '每月买跌得最多的 20 只', blurb: '和追涨对照，不是推荐', capital: 1000000, codes: 5000, src: PICK.replace(/^.*\n.*\n/, '# 每月买跌得最多的 20 只：和「每月追涨 20 只」写法一样，只把排序反过来\n# 这个例子用来对照，不是推荐\n').replace('ascending=False', 'ascending=True') },
   };
 
   // ---------- 函数表 ----------

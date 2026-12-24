@@ -483,8 +483,8 @@ class Runner(Engine):
         return got
 
     def name_of(self, code: str, st: bool = False) -> str:
-        """名称表里是现在的名字，会带上后来才有的 ST，所以去掉，再按当天是不是 ST 加回来。"""
-        name = re.sub(r"^(S\*ST|SST|\*ST|ST)", "", (self.panel.basic.get(code) or ("",))[0] or "")
+        """名称表里是现在的名字，会带上后来才有的 ST 和「退」，所以去掉，再按当天是不是 ST 加回来。"""
+        name = re.sub(r"^(S\*ST|SST|\*ST|ST|退市)|退$", "", (self.panel.basic.get(code) or ("",))[0] or "")
         return ("ST" if st else "") + name if name else self.out(code)
 
     # ---- 时间 ----
@@ -601,8 +601,9 @@ class Runner(Engine):
         code, step = self.need([security]), self._unit(unit)
         fields = [fields] if isinstance(fields, str) else list(fields)
         got = {f: self._table(code, f, count, step, skip_paused, fq) for f in fields}
-        cols = {f: v[:, 0] for f, (_, v) in got.items()}
-        return pd.DataFrame(cols, index=self.dates[got[fields[0]][0]], columns=fields) if df else cols
+        if not df:
+            return {f: v[:, 0] for f, (_, v) in got.items()}
+        return pd.DataFrame(np.hstack([v for _, v in got.values()]), index=self.dates[got[fields[0]][0]], columns=list(got), copy=False)
 
     def history(self, count, unit="1d", field="avg", security_list=None, df=True, skip_paused=False, fq="pre"):
         names = self.context.universe if security_list is None else [security_list] if isinstance(security_list, str) else list(security_list)
@@ -861,6 +862,22 @@ class Runner(Engine):
         self.orders.append(o)
         return o if tr.status == "filled" or b else None
 
+    def _delisted(self, t: date) -> None:
+        """手里的股票退市了：退市后的第一个交易日，按最后一个收盘价折成现金。不然钱会一直卡着，还一直算在总资金里。"""
+        p = self.panel
+        for code, pos in list(self.pos.items()):
+            name, _, gone = p.basic.get(code, ("退", None, None))
+            if gone is None and p.basic and p.home[code] == "daily" and "退" in (name or ""):
+                gone = p.last[code]  # 名单里没有这只，或者名字里带「退」却没写日期：最后一天有行情就是退市日
+            if gone is None or t <= gone or t <= p.last[code]:
+                continue
+            px = self.market.last_bar(code, t).close
+            self.cash += pos.qty * px
+            self.trades.append(engine.Trade(t, code, "sell", "delisted", "退市", price=px, qty=pos.qty, amount=pos.qty * px,
+                                            action="退市", note="已退市，按最后一个收盘价折成现金"))
+            self.write("warn", f"{self.name_of(code)} 已退市，按最后一个收盘价折成现金 {pos.qty * px:,.0f} 元")
+            del self.pos[code]
+
     # ---- 定时 ----
     def _timer(self, kind, func, nth, at, force):
         phase = lint.phase_of(at)
@@ -992,6 +1009,7 @@ class Runner(Engine):
             for k, t in enumerate(self.times):
                 self.today, self.i, self.orders = t, self.panel.day_ix[t], []
                 self._corporate(t)
+                self._delisted(t)
                 for ph in ("before", "open", "after"):
                     self.phase = ph
                     if ph == "open":

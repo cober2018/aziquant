@@ -28,6 +28,10 @@ def notes(res: Result, market: Market) -> list[str]:
     exdiv = sum(t.status == "adjust" and t.reason.startswith("除权") for t in res.trades)
     if exdiv:
         out.append(f"持有期间有 {exdiv} 次除权：分红和送股都折成股数，没有扣红利税")
+    gone = [t for t in res.trades if t.status == "delisted"]
+    if gone:
+        out.append(f"有 {len(gone)} 次手里的股票退市了，按最后一个收盘价折成现金，一共 {sum(t.amount for t in gone):,.0f} 元。"
+                   "实际能不能按这个价卖掉说不准，按 0 算的话，期末会更少")
     if market.period != "1d":
         out.append("分钟线：信号在这一分钟收盘后发出，下一分钟开盘成交；下一分钟没有人成交时，单子作废")
     for code, spec in market.specs.items():

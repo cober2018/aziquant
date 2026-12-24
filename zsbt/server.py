@@ -64,7 +64,7 @@ NAME_COLS = (("stock_basic", "name"), ("fund_basic", "name"), ("cb_daily", "bond
 
 PARAM_RANGE = {"short": (1, 250), "long": (2, 250), "max_days": (0, 999), "step": (1, 50), "units": (2, 50)}
 SPEC_KEYS = {"template", "params", "code", "sample", "cash", "start", "end", "lots", "costs"}
-REJECTED = {"开盘在涨停价，买不进": "limitup", "开盘在跌停价，卖不出": "limitdown", "停牌，没成交": "suspend"}
+REJECTED = {"开盘在涨停价，买不进": "limitup", "开盘在跌停价，卖不出": "limitdown", "停牌，当天作废": "suspend"}
 
 
 class Fail(Exception):

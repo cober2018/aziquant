@@ -8,6 +8,7 @@ import pytest
 from zsbt import check, importer, lint, runner, sample, script
 from zsbt.engine import Engine
 from zsbt.market import load
+from zsbt.metrics import round_trips
 from zsbt.strategies import make
 from zsbt.tocode import to_code
 
@@ -78,7 +79,7 @@ def test_code_gives_same_trades_as_blanks(con, code, tpl, params, start):
 
 
 # ---- 账本 ----
-@pytest.mark.parametrize("name", ["equal", "pick"])
+@pytest.mark.parametrize("name", ["equal", "rise", "fall"])
 def test_examples_pass_independent_ledger_check(con, name):
     r, res = go(con, example(name))
     assert sum(t.status == "filled" for t in res.trades) > 50
@@ -135,7 +136,7 @@ def test_asking_for_the_future_is_an_error_with_line(con):
     assert "还不知道" in fails(con, one("get_price('DEMOA', start_date='2021-01-04', end_date='2024-01-01')")).text
 
 
-@pytest.mark.parametrize("name", ["equal", "pick"])
+@pytest.mark.parametrize("name", ["equal", "rise", "fall"])
 def test_cutting_off_the_future_does_not_change_the_past(con, name):
     cut = date(2023, 5, 17)
     _, full = go(con, example(name))
@@ -276,8 +277,29 @@ def test_process_reports_error_line_and_can_be_killed(db):
 
 
 def test_low_memory_suggests_three_years():
-    first, last, pick = date(2009, 1, 5), date(2026, 12, 23), example("pick")
+    first, last, pick = date(2009, 1, 5), date(2026, 12, 23), example("rise")
     assert runner.suggest(first, last, pick, int(1e9)) == (date(2023, 12, 23), "现在可用内存只有 1.0 GB，先跑最近 3 年，免得电脑卡住")
     assert runner.suggest(first, last, pick, int(8e9)) == (date(2016, 12, 23), "")
     assert runner.suggest(first, last, example("equal"), int(1e9))[1] == ""
     assert runner.free_memory() > 0
+
+
+def test_fetching_one_by_one_is_only_a_reminder():
+    slow = "def initialize(context):\n    run_daily(f)\n\ndef f(context):\n    codes = %s\n    for s in codes:\n        attribute_history(s, 5)\n    x = [get_price(s, count=5) for s in codes]\n"
+    got = lint.check(slow % "list(get_all_securities().index)")
+    assert [(i.line, i.warn) for i in got] == [(7, True), (8, True)] and "一次取多只会快很多" in got[0].text
+    assert lint.check(slow % "['DEMOA', 'DEMOB']") == []
+
+
+def test_delisted_holding_becomes_cash_at_last_close(con):
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily WHERE ts_code <> 'DEMOA' OR trade_date <= '2021-03-10'")
+    c.execute("CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT 'DEMOB' ts_code, '示例' AS name, DATE '2010-01-04' list_date, NULL::DATE delist_date")
+    src = one("if context.current_dt.date().isoformat() == '2021-03-01':\n    order('DEMOA', 1000)")
+    r, res = go(c, src, end=date(2021, 3, 31))
+    buy, out = [t for t in res.trades if t.status != "adjust"]
+    close = c.execute("SELECT close FROM daily WHERE ts_code = 'DEMOA' AND trade_date = '2021-03-10'").fetchone()[0]
+    assert (out.t, out.status, out.qty, out.price) == (date(2021, 3, 11), "delisted", 1000, close)
+    assert not r.pos and res.equity[-1][1] == pytest.approx(200_000 - buy.amount - buy.commission + 1000 * close)
+    assert ledger(c, res) == [] and round_trips(res, r.market)[0].closed == date(2021, 3, 11)
+    c.close()
