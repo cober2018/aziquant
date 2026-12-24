@@ -1,0 +1,989 @@
+/* 知数回测 设计稿：页面渲染与交互。数据和结果全部是示例。 */
+(function () {
+  'use strict';
+  const ZS = window.ZS;
+  const DATA = ZS.buildData();
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const ic = (id, cls) => '<svg class="icon ' + (cls || '') + '" aria-hidden="true"><use href="#i-' + id + '"/></svg>';
+  const nf = ZS.nf0;
+  const nf2 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const nf3 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  const pct = ZS.pct, money = ZS.money;
+  const ym = (d) => d.slice(0, 7);
+  const SAMPLE = '<span class="tag sample" title="页面上的名称和数字都是编出来的">示例数据</span>';
+  const yuan = (v) => (v >= 10000 ? Math.ceil(v / 10000) + ' 万元' : nf.format(v) + ' 元');
+  const isFut = (s) => s.kind === '股指期货';
+  const MOD = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const GLOSS = {
+    'ETF': 'ETF：像股票一样在交易所买卖的基金。',
+    '可转债': '可转债：一种债券，以后可以换成公司的股票。',
+    '股指期货': '主力连续合约：每段时间交易最多的那个合约，按时间接成一条连续的价格。',
+  };
+  const pxFmt = (s, v) => (s.tick < 0.01 ? nf3 : nf2).format(v);
+  const qtyWord = (s) => (isFut(s) ? '手' : s.kind === '可转债' ? '张' : '股');
+
+  // ---------- 状态 ----------
+  const params = new URLSearchParams(location.search);
+  const firstRun = params.get('state') === 'empty';
+  const S = {
+    key: firstRun ? null : { tail: '3F2A' },
+    tables: firstRun ? [] : defaultTables(),
+    kinds: defaultKinds(),
+    preview: null,
+    rule: defaultRule(),
+    result: null,
+    markerYear: null,
+    sel: null,
+    records: [],
+    picked: [],
+    updating: {},
+  };
+
+  function defaultTables() {
+    return [
+      { id: 't-stock', name: '示例股票', src: '数据包', kind: 'A股日线', series: ['示例股票 A', '示例股票 B', '示例股票 C'] },
+      { id: 't-etf', name: '示例 ETF', src: '数据包', kind: 'ETF 日线', series: ['示例 ETF'] },
+      { id: 't-cb', name: '示例可转债', src: '数据包', kind: '可转债', series: ['示例可转债'] },
+      { id: 't-fut', name: '示例股指期货', src: '数据包', kind: '股指期货日线', series: ['示例股指期货（主力连续）'] },
+      { id: 't-own', name: '我的表格.csv', src: '自己的表格', kind: '自己的表格', series: ['示例股票 D'], warn: '有 3 行没有收盘价，已跳过这 3 天' },
+    ];
+  }
+  function defaultKinds() {
+    return [
+      { id: 'k1', name: 'A股日线', on: true, to: '2025-12-31', size: '1.8 GB' },
+      { id: 'k2', name: 'ETF 日线', on: true, to: '2025-12-31', size: '214 MB', gloss: '像股票一样买卖的基金' },
+      { id: 'k3', name: '可转债', on: true, to: '2025-12-30', size: '96 MB', stale: '2025-12-31', gloss: '能换成股票的债券' },
+      { id: 'k4', name: '股指期货日线', on: true, to: '2025-12-31', size: '12 MB', gloss: '按指数点位买卖的合约，可以做多也可以做空' },
+      { id: 'k5', name: 'A股 1 分钟', on: true, to: '2025-12-31', size: '2.4 GB', minute: true, note: '已导入 2025 年、3 只股票' },
+      { id: 'k6', name: '股指期货 1 分钟', on: false },
+      { id: 'k7', name: 'ETF 期权', on: false, view: true },
+      { id: 'k8', name: '资金流和两融', on: true, view: true, to: '2025-12-31', size: '340 MB', gloss: '每天大笔买卖的金额，以及借钱买股票、借股票卖出的余额' },
+      { id: 'k9', name: '涨跌停和行业', on: true, to: '2025-12-31', size: '58 MB' },
+      { id: 'k10', name: '宏观与利率', on: false, view: true },
+    ];
+  }
+  function defaultRule() {
+    const params = {};
+    Object.keys(ZS.TEMPLATES).forEach((k) => (params[k] = Object.assign({}, ZS.TEMPLATES[k].defaults)));
+    const s = DATA.byName['示例股票 A'];
+    return { template: 'maCross', params, series: s.name, side: 'long', from: s.dates[0], to: s.dates[s.dates.length - 1], capital: 10000, fees: feeInputs(s) };
+  }
+  function feeInputs(s) {
+    const f = ZS.FEES[s.kind];
+    return { rate: +(f.rate * 10000).toFixed(2), min: f.min, slip: +(f.slip * 100).toFixed(2), ticks: f.slipTicks };
+  }
+  function feeOf(rule) {
+    const s = DATA.byName[rule.series], f = ZS.FEES[s.kind];
+    return { rate: rule.fees.rate / 10000, min: rule.fees.min, stamp: f.stamp, slip: isFut(s) ? 0 : rule.fees.slip / 100, slipTicks: isFut(s) ? rule.fees.ticks : 0 };
+  }
+  function cfgOf(rule) {
+    const s = DATA.byName[rule.series];
+    return { series: s, template: rule.template, params: Object.assign({}, rule.params[rule.template]), capital: rule.capital,
+      side: isFut(s) ? rule.side : 'long', fee: feeOf(rule), from: s.dates.indexOf(rule.from), to: s.dates.indexOf(rule.to) };
+  }
+  function compute(rule) {
+    const cfg = cfgOf(rule);
+    const res = ZS.run(cfg);
+    const hc = ZS.health(cfg, res);
+    const slip = res.trades.reduce((a, t) => a + Math.abs(t.px - t.raw) * t.q, 0);
+    return { rule: JSON.parse(JSON.stringify(rule)), cfg, res, hc, slip, bh: hc.items[0].bh || ZS.buyHoldRun(cfg) };
+  }
+  function ruleShort(rule) {
+    const p = rule.params[rule.template];
+    const d = {
+      maCross: p.fast + ' 日和 ' + p.slow + ' 日，最多拿 ' + p.hold + ' 天',
+      grid: '跌 ' + p.down + '% 买、涨 ' + p.up + '% 卖，最多 ' + p.max + ' 份',
+      dca: '每 ' + p.every + ' 天买 ' + nf.format(p.money) + ' 元',
+      breakout: p.high + ' 天新高买、' + p.low + ' 天新低卖',
+      aboveMa: p.w + ' 日均线',
+      meanRevert: '比 ' + p.w + ' 日均线低 ' + p.pct + '%',
+      dip: '连跌 ' + p.n + ' 天买、拿 ' + p.hold + ' 天',
+      volume: p.w + ' 天平均的 ' + p.x + ' 倍、拿 ' + p.hold + ' 天',
+      stopTp: '赚 ' + p.tp + '% 或亏 ' + p.sl + '% 就卖',
+      buyHold: '',
+    }[rule.template];
+    return ZS.TEMPLATES[rule.template].name + (d ? '（' + d + '）' : '');
+  }
+  const TPL_GROUPS = [
+    [['跟着走势', ['maCross', 'breakout', 'aboveMa', 'volume']], ['对照', ['buyHold']]],
+    [['跌了再买', ['grid', 'meanRevert', 'dip']], ['按时间或按盈亏', ['dca', 'stopTp']]],
+  ];
+  const TPL_ORDER = TPL_GROUPS.flat().flatMap((g) => g[1]);
+
+  // ---------- 规则句子 ----------
+  const DIRS = [['up', '向上穿过'], ['down', '向下穿过']];
+  function words(rule) {
+    const s = DATA.byName[rule.series];
+    if (!isFut(s)) return { buy: '买入', sell: '卖出' };
+    return rule.side === 'short' ? { buy: '开空', sell: '平仓' } : { buy: '开多', sell: '平仓' };
+  }
+  function parts(rule) {
+    const w = words(rule);
+    const P = {
+      maCross: ['当', { k: 'fast', tip: '短均线：最近几天收盘价的平均。天数越少，越贴近每天的价格。', min: 2, max: 60 }, '日均线',
+        { k: 'buyDir', opts: DIRS, tip: '「向上穿过」：短均线从长均线下面走到上面。' },
+        { k: 'slow', tip: '长均线：更多天收盘价的平均，变得比短均线慢。', min: 3, max: 250 }, '日均线时' + w.buy + '，',
+        { k: 'sellDir', opts: DIRS, tip: w.sell + '看的方向。常见的是和' + w.buy + '相反。' }, '时' + w.sell + '，最多拿',
+        { k: 'hold', tip: w.buy + '后最多拿几个交易日。到了就' + w.sell + '，不管有没有穿过。', min: 1, max: 999 }, '天。'],
+      grid: ['价格每跌', { k: 'down', unit: '%', tip: '和上一次成交价比，收盘价跌了这么多，就买一份。', min: 1, max: 50 }, '买一份，每涨',
+        { k: 'up', unit: '%', tip: '和上一次成交价比，收盘价涨了这么多，就卖掉最早买的那一份。', min: 1, max: 50 }, '卖一份，最多',
+        { k: 'max', tip: '本金平均分成这么多份。份数越多，每份越少。', min: 2, max: 50 }, '份。'],
+      dca: ['每', { k: 'every', tip: '隔多少个交易日买一次。大约 20 个交易日是一个月。', min: 1, max: 250 }, '个交易日买入',
+        { k: 'money', unit: '元', tip: '每次花多少钱。按一手取整，不够一手的钱留着。', min: 100, max: 1000000 }, '，一直不卖。'],
+      breakout: ['收盘价比前', { k: 'high', tip: '和前面多少天的收盘价比。今天比它们都高，就' + w.buy + '。', min: 2, max: 250 }, '天都高时' + w.buy + '，比前',
+        { k: 'low', tip: '和前面多少天的收盘价比。今天比它们都低，就' + w.sell + '。', min: 2, max: 250 }, '天都低时' + w.sell + '。'],
+      aboveMa: ['收盘价在', { k: 'w', tip: '多少天收盘价的平均。天数越多，线越平。', min: 2, max: 250 }, '日均线上方时拿着，跌到下方就' + w.sell + '。'],
+      meanRevert: ['收盘价比', { k: 'w', tip: '多少天收盘价的平均。', min: 2, max: 250 }, '日均线低',
+        { k: 'pct', unit: '%', tip: '低多少才' + w.buy + '。数字越大，机会越少。', min: 1, max: 50 }, '时' + w.buy + '，回到均线时' + w.sell + '。'],
+      dip: ['连着跌', { k: 'n', tip: '收盘价连续比前一天低的天数。', min: 1, max: 20 }, '天后' + w.buy + '，拿',
+        { k: 'hold', tip: w.buy + '后拿几个交易日就' + w.sell + '。', min: 1, max: 250 }, '天' + w.sell + '。'],
+      volume: ['成交量是前', { k: 'w', tip: '和前面多少天的平均成交量比。', min: 2, max: 250 }, '天平均的',
+        { k: 'x', tip: '大几倍才算「放量」。', min: 1, max: 20 }, '倍、当天又收涨时' + w.buy + '，拿',
+        { k: 'hold', tip: w.buy + '后拿几个交易日就' + w.sell + '。', min: 1, max: 250 }, '天' + w.sell + '。'],
+      stopTp: [w.buy + '后赚到', { k: 'tp', unit: '%', tip: '比成交价多赚这么多就' + w.sell + '。', min: 1, max: 100 }, '就' + w.sell + '，亏到',
+        { k: 'sl', unit: '%', tip: '比成交价多亏这么多也' + w.sell + '。', min: 1, max: 100 }, '也' + w.sell + '，' + w.sell + '后等',
+        { k: 'wait', tip: w.sell + '后等几个交易日再' + w.buy + '。', min: 1, max: 250 }, '天再' + w.buy + '。'],
+      buyHold: ['第一天开盘' + w.buy + '，之后一直拿着不动。'],
+    };
+    return P[rule.template];
+  }
+  function meaning(rule) {
+    const s = DATA.byName[rule.series], p = rule.params[rule.template], w = words(rule);
+    const allIn = isFut(s) ? '按 1 手' : '用全部本金';
+    const lot = isFut(s) ? '按整手算，钱不够 1 手就不做。' : '按一手 ' + s.lot + ' ' + qtyWord(s) + '取整，钱不够一手就不买。';
+    const tail = '都是每天收盘后看一眼，第二天开盘成交。' + lot;
+    const dn = (d) => (d === 'up' ? '从下面穿到上面' : '从上面穿到下面');
+    const M = {
+      maCross: '每天算两条平均价：最近 ' + p.fast + ' 天的和最近 ' + p.slow + ' 天的。' + p.fast + ' 天那条' + dn(p.buyDir) + '，就' + allIn + w.buy + '；' + dn(p.sellDir) + '，就全部' + w.sell + '。' + w.buy + '后拿满 ' + p.hold + ' 个交易日还没' + w.sell + '，也' + w.sell + '。',
+      grid: '把本金分成 ' + p.max + ' 份，每份约 ' + nf.format(rule.capital / p.max) + ' 元。收盘价比上一次成交价跌了 ' + p.down + '%，买一份；涨了 ' + p.up + '%，卖掉最早买的一份。手里最多 ' + p.max + ' 份。',
+      dca: '从第一天起，每隔 ' + p.every + ' 个交易日买入约 ' + nf.format(p.money) + ' 元，钱花完就停，一直不卖。',
+      breakout: '收盘价比前 ' + p.high + ' 天都高，就' + allIn + w.buy + '；拿着的时候，收盘价比前 ' + p.low + ' 天都低，就全部' + w.sell + '。',
+      aboveMa: '收盘价在最近 ' + p.w + ' 天平均价的上方，就拿着；跌到下方，就全部' + w.sell + '，等它回到上方再' + w.buy + '。',
+      meanRevert: '收盘价比最近 ' + p.w + ' 天平均价低 ' + p.pct + '% 以上，就' + w.buy + '；回到平均价，就' + w.sell + '。',
+      dip: '收盘价连续 ' + p.n + ' 天一天比一天低，就' + w.buy + '；拿满 ' + p.hold + ' 个交易日就' + w.sell + '。',
+      volume: '当天成交量是前 ' + p.w + ' 天平均的 ' + p.x + ' 倍以上，而且收盘上涨，就' + w.buy + '；拿满 ' + p.hold + ' 个交易日就' + w.sell + '。',
+      stopTp: '第一天先' + w.buy + '。之后比成交价多赚 ' + p.tp + '% 或多亏 ' + p.sl + '%，就' + w.sell + '；' + w.sell + '后等 ' + p.wait + ' 个交易日再' + w.buy + '。',
+      buyHold: '第一天开盘' + allIn + w.buy + '，之后什么都不做，一直拿到最后一天。常拿来当对照。',
+    };
+    let extra = '';
+    if (isFut(s) && rule.side === 'short') extra = '这里是做空：价格跌了赚钱，涨了亏钱。';
+    return M[rule.template] + extra + tail;
+  }
+
+  // ---------- 外框 ----------
+  const ROUTES = ['data', 'rules', 'results', 'records'];
+  const NAMES = { data: '数据', rules: '搭规则', results: '看结果', records: '我的记录' };
+  function route() { const r = location.hash.replace('#/', ''); return ROUTES.includes(r) ? r : 'data'; }
+  function navSubs() {
+    const n = S.tables.length;
+    return {
+      data: n ? n + ' 张表' : '还没有数据',
+      rules: n ? ZS.TEMPLATES[S.rule.template].name + ' · ' + S.rule.series : '先放数据',
+      results: S.result ? '总收益 ' + pct(S.result.res.ret, true) : '还没跑过',
+      records: S.records.length + ' 条',
+    };
+  }
+  function renderNav() {
+    const r = route(), sub = navSubs();
+    const icons = { data: 'data', rules: 'rule', results: 'chart', records: 'list' };
+    $('#nav').innerHTML = ROUTES.map((k, i) =>
+      '<a href="#/' + k + '" title="快捷键 ' + MOD + ' + ' + (i + 1) + '"' + (k === r ? ' aria-current="page"' : '') + '><span class="step" aria-hidden="true">' + (i + 1) + '</span><span class="lbl">' + NAMES[k] + '</span><span class="sub">' + esc(sub[k]) + '</span></a>').join('');
+    void icons;
+    $('#status-left').innerHTML = (S.tables.length ? '示例数据 · ' + S.tables.length + ' 张表 · 数据到 2025-12-31' : '还没有导入数据') + ' · ' + MOD + ' + 1–4 换页';
+  }
+  function head(title, lead, acts) {
+    $('#page-head').innerHTML = '<div class="titles"><h1>' + title + ' ' + (S.tables.length ? SAMPLE : '') + '</h1><p class="lead">' + lead + '</p></div><div class="acts">' + (acts || '') + '</div>';
+  }
+  function render() {
+    const r = route();
+    renderNav();
+    document.title = NAMES[r] + ' · 知数回测';
+    ({ data: renderData, rules: renderRules, results: renderResults, records: renderRecords })[r]();
+    $$('#content input:not([type=checkbox]), #content select').forEach((i) => i.setAttribute('autocomplete', 'off'));
+  }
+  window.addEventListener('hashchange', () => { render(); $('#content').scrollTop = 0; $('#main').focus({ preventScroll: true }); });
+
+  // 主题
+  function applyThemeBtn() {
+    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    $('#theme-btn').innerHTML = ic(dark ? 'sun' : 'moon') + '<span>' + (dark ? '浅色' : '深色') + '</span>';
+    $('#theme-btn').setAttribute('aria-label', dark ? '换成浅色' : '换成深色');
+    $$('meta[name="theme-color"]').forEach((m) => (m.content = dark ? '#0f1318' : '#f7f8fa'));
+  }
+  $('#theme-btn').addEventListener('click', () => {
+    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem('zs-theme', document.documentElement.dataset.theme); } catch (e) {}
+    applyThemeBtn();
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyThemeBtn);
+  $('#gloss-btn').addEventListener('click', () => $('#dlg-gloss').showModal());
+  $$('kbd.mod').forEach((k) => (k.textContent = MOD));
+
+  // 提示条
+  function toast(msg, action, focusIt) {
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = '<span>' + msg + '</span>' + (action ? '<button class="btn sm" type="button">' + action.label + '</button>' : '') +
+      '<button class="btn sm ghost t-x" type="button" aria-label="关闭提示">' + ic('x') + '</button>';
+    $('#toasts').appendChild(el);
+    let done = false, timer = null, left = action ? 12000 : 4000, t0 = 0;
+    const close = () => {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      const had = el.contains(document.activeElement);
+      el.remove();
+      if (had && typeof focusIt === 'function') { const t = focusIt(); t && t.focus(); }
+    };
+    const start = () => { t0 = Date.now(); timer = setTimeout(close, left); };
+    const pause = () => { clearTimeout(timer); left = Math.max(1500, left - (Date.now() - t0)); };
+    el.addEventListener('mouseenter', pause); el.addEventListener('focusin', pause);
+    el.addEventListener('mouseleave', start); el.addEventListener('focusout', (e) => { if (!el.contains(e.relatedTarget)) start(); });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    el.querySelector('.t-x').addEventListener('click', close);
+    if (action) el.querySelector('button').addEventListener('click', () => { action.run(); close(); });
+    start();
+    if (focusIt && action) el.querySelector('button').focus();
+  }
+
+  // ---------- 1 数据 ----------
+  function tableDesc(t) {
+    const ss = t.series.map((n) => DATA.byName[n]).filter(Boolean);
+    if (t.minute) return t.desc;
+    const s0 = ss[0];
+    const unit = s0.kind === '股指期货' ? '个主力连续合约（每段时间交易最多的合约，接成一条）' : s0.kind === 'ETF' ? '只示例 ETF' : s0.kind === '可转债' ? '只示例可转债' : s0.kind === '指数' ? '个示例指数' : '只示例股票';
+    const nm = ss.length === 1 && s0.kind === '股票' ? '（' + s0.name + '）' : '';
+    return ss.length + ' ' + unit + nm + '，' + s0.dates[0] + ' 到 ' + s0.dates[s0.dates.length - 1];
+  }
+  function tableRows(t) {
+    if (t.minute) return t.rows;
+    return t.series.reduce((a, n) => a + DATA.byName[n].dates.length, 0) - (t.warn ? 3 : 0);
+  }
+
+  function renderData() {
+    const has = S.tables.length > 0;
+    head('数据', has ? '这里的表会用在搭规则和看结果里。表格内容只存在这台电脑上。' : '第一步：把数据放进来。之后的规则和结果都用这里的数据。',
+      has ? '<a class="btn primary" href="#/rules">数据好了，去搭规则 ' + ic('arrow') + '</a>' : '');
+    const left = has ? dropSmall() + tablesPanel() : dropBig();
+    $('#content').innerHTML = '<div class="data-grid"><div class="col">' + left + '</div><div class="col">' + keyPanel() + '</div></div>';
+    bindData();
+  }
+  function dropSmall() {
+    return '<div class="drop" id="drop">' +
+      '<div class="ico" aria-hidden="true">' + ic('upload') + '</div>' +
+      '<div class="txt"><strong>把数据包或表格拖到这里</strong><p>我们的数据包（.zip）会自动认出是哪类数据。自己的 CSV、Excel 也行，要有日期和收盘价两列。</p></div>' +
+      '<div class="acts"><button class="btn" type="button" data-act="pick">' + ic('file') + '选择文件…</button>' +
+      '<button class="btn ghost" type="button" data-act="minute">导入分钟数据包（示意）</button></div></div>';
+  }
+  function dropBig() {
+    return '<div class="drop big" id="drop">' +
+      '<div class="ico" aria-hidden="true">' + ic('upload') + '</div>' +
+      '<div class="txt"><strong>还没有数据。先放一份进来</strong><p>第一次用，点「用示例数据包」就能直接往下走。</p><p>也可以把我们的数据包（.zip）或自己的 CSV、Excel 拖到这里。</p></div>' +
+      '<div class="acts"><button class="btn primary lg" type="button" data-act="sample">用示例数据包</button>' +
+      '<button class="btn lg" type="button" data-act="pick">' + ic('file') + '选择文件…</button></div>' +
+      '<p class="flow" aria-label="接下来的步骤"><b>1 放数据</b>' + ic('chev') + '<span>2 搭规则</span>' + ic('chev') + '<span>3 看结果</span></p></div>';
+  }
+  function tablesPanel() {
+    const rows = S.tables.map((t) => {
+      const open = S.preview === t.id;
+      return '<tr' + (open ? ' class="open"' : '') + '><td><div class="name">' + esc(t.name) + ' <span class="tag outline">' + esc(t.kind) + '</span></div>' +
+        '<div class="desc">' + esc(tableDesc(t)).replace(/(\d{4}-\d{2}-\d{2})/g, '<span class="nw">$1</span>') + '</div>' + (t.warn ? '<div class="warn">' + ic('alert') + esc(t.warn) + '</div>' : '') + '</td>' +
+        '<td class="n num">' + nf.format(tableRows(t)) + ' 行</td><td class="small muted nw">' + esc(t.src) + '</td>' +
+        '<td class="acts"><button class="btn sm" type="button" data-prev="' + t.id + '" aria-expanded="' + open + '" aria-controls="pv-' + t.id + '">' + (open ? '收起' : '预览') + '</button> ' +
+        '<button class="btn sm ghost" type="button" data-exp="' + t.id + '">' + ic('download') + '导出</button> ' +
+        '<button class="btn sm ghost" type="button" data-del="' + t.id + '" aria-label="移除 ' + esc(t.name) + '">' + ic('trash') + '</button></td></tr>' +
+        (open ? '<tr class="preview-row" id="pv-' + t.id + '"><td colspan="4">' + previewHtml(t) + '</td></tr>' : '');
+    }).join('');
+    return '<section class="panel" aria-labelledby="tbl-h"><div class="panel-h"><h2 id="tbl-h" class="grow">已经导入的表</h2><span class="hint">' + S.tables.length + ' 张</span></div>' +
+      '<table class="grid tables"><thead><tr><th>表</th><th class="n">行数</th><th>来源</th><th class="n"><span class="sr-only">操作</span></th></tr></thead><tbody>' + rows + '</tbody></table></section>';
+  }
+  function previewHtml(t) {
+    if (t.minute) return '<div class="preview"><p class="small muted">分钟数据太多，预览只显示 1 天。正式版本里会有完整预览。</p></div>';
+    const s = DATA.byName[t.series[0]];
+    const n = s.dates.length;
+    const rows = [];
+    for (let i = n - 6; i < n; i++) rows.push('<tr><td class="num">' + s.dates[i] + '</td><td class="n">' + pxFmt(s, s.open[i]) + '</td><td class="n">' + pxFmt(s, s.high[i]) + '</td><td class="n">' + pxFmt(s, s.low[i]) + '</td><td class="n">' + pxFmt(s, s.close[i]) + '</td><td class="n">' + (s.susp[i] ? '停牌' : nf.format(s.vol[i] / 100)) + '</td></tr>');
+    return '<div class="preview"><div><table class="grid"><caption class="sr-only">' + esc(s.name) + ' 最后 6 天</caption><thead><tr><th>日期</th><th class="n">开盘</th><th class="n">最高</th><th class="n">最低</th><th class="n">收盘</th><th class="n">成交量（手）</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>' +
+      '<div class="kbox"><div class="cap"><span>' + esc(s.name) + '</span><span>最近 40 天</span></div>' + kline(s, n - 40, n - 1) + '<div class="cap"><span>空心：收盘比开盘高</span><span>实心：收盘比开盘低</span></div></div>' +
+      '<div class="preview-foot"><span>只列出 ' + esc(s.name) + ' 的最后 6 天。' + (t.series.length > 1 ? '这张表里还有 ' + (t.series.length - 1) + ' 只。' : '') + '</span>' +
+      '<button class="btn sm" type="button" data-exp="' + t.id + '">' + ic('download') + '导出这张表（CSV）</button></div></div>';
+  }
+  function kline(s, a, b) {
+    const W = 240, H = 104, pad = 4;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = a; i <= b; i++) { lo = Math.min(lo, s.low[i]); hi = Math.max(hi, s.high[i]); }
+    const n = b - a + 1, bw = (W - pad * 2) / n;
+    const y = (v) => pad + (hi - v) / (hi - lo || 1) * (H - pad * 2);
+    let g = '';
+    for (let i = a; i <= b; i++) {
+      const x = pad + (i - a) * bw + bw / 2, up = s.close[i] >= s.open[i];
+      const col = up ? 'var(--up)' : 'var(--down)';
+      const t = y(Math.max(s.open[i], s.close[i])), bt = y(Math.min(s.open[i], s.close[i]));
+      g += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + y(s.high[i]).toFixed(1) + '" y2="' + y(s.low[i]).toFixed(1) + '" stroke="' + col + '" stroke-width="1"/>' +
+        '<rect x="' + (x - bw * 0.35).toFixed(1) + '" y="' + t.toFixed(1) + '" width="' + (bw * 0.7).toFixed(1) + '" height="' + Math.max(1, bt - t).toFixed(1) + '" fill="' + (up ? 'var(--surface)' : col) + '" stroke="' + col + '" stroke-width="1"/>';
+    }
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="' + esc(s.name) + ' 最近 40 天的 K 线（示例）">' + g + '</svg>';
+  }
+  function keyPanel() {
+    let body;
+    if (!S.key || S.keyEdit) {
+      body = '<div class="panel-b"><label class="field" for="key-in">' + (S.keyEdit ? '粘贴新的 Key。保存之前，旧的 Key 照常能用' : '把 Key 粘贴进来，只需要一次') + '</label>' +
+        '<div class="key-row" style="margin-top:4px"><input type="password" id="key-in" name="data-key" autocomplete="off" spellcheck="false" placeholder="例如 zsk_…" aria-describedby="key-help">' +
+        '<button class="btn ghost" type="button" data-act="key-eye" aria-label="显示 Key" aria-pressed="false">' + ic('eye') + '</button>' +
+        '<button class="btn primary" type="button" data-act="key">保存 Key</button>' + (S.keyEdit ? '<button class="btn" type="button" data-act="key-cancel">取消</button>' : '') + '</div>' +
+        '<p class="xs muted" id="key-help" style="margin-top:8px">保存前会先请你看一下数据条款。没有 Key 也能用：示例数据包和自己的表格都不需要 Key。</p>' +
+        '<p class="keynote">' + ic('lock') + '<span>Key 会保存在系统钥匙串里，不会写进软件的文件。</span></p></div>' +
+        '<div class="panel-b" style="border-top:1px solid var(--border)"><p class="small faint">填好 Key 之后，这里会列出每类数据到哪天、占多大地方，以及更新按钮。</p></div>';
+    } else {
+      const on = S.kinds.filter((k) => k.on).length;
+      body = '<div class="panel-b"><div class="key-row"><span class="mask" aria-label="已保存的 Key，只显示最后 4 位">zsk_••••••••••••' + esc(S.key.tail) + '</span>' +
+        '<button class="btn sm" type="button" data-act="key-change">更换</button><button class="btn sm ghost" type="button" data-act="key-remove">移除</button></div>' +
+        '<p class="keynote">' + ic('lock') + '<span>Key 保存在系统钥匙串里，不会写进软件的文件，这里也只显示最后 4 位。已同意数据条款。<button class="btn link xs" type="button" data-act="terms-view">再看一遍条款</button></span></p></div>' +
+        '<div class="panel-h" style="border-top:1px solid var(--border)"><h3 class="grow small">这把 Key 能用的数据（' + on + ' / ' + S.kinds.length + ' 类）</h3><button class="btn sm" type="button" data-act="upd-all">' + ic('refresh') + '全部更新</button></div>' +
+        '<ul class="kinds">' + S.kinds.map(kindRow).join('') + '</ul>';
+    }
+    return '<section class="panel" aria-labelledby="key-h"><div class="panel-h"><h2 id="key-h" class="grow">数据服务</h2>' + (S.key ? '<span class="tag blue">' + ic('check') + '已连接</span>' : '<span class="tag">还没填 Key</span>') + '</div>' + body + '</section>';
+  }
+  function kindRow(k) {
+    const view = k.view ? ' <span class="tag outline">只能查看</span>' : '';
+    if (!k.on) return '<li class="off"><span class="k-name">' + esc(k.name) + view + ' <span class="tag">没有开通</span></span><span class="k-meta">这把 Key 没有包含这类数据，所以不能下载。</span><span class="k-act"></span></li>';
+    let act;
+    if (S.updating[k.id] === 'run') act = '<span class="done" role="status">' + ic('refresh') + '更新中…</span>';
+    else if (k.minute) act = '<button class="btn sm" type="button" data-act="minute">选年份和股票…</button>';
+    else if (k.stale && S.updating[k.id] !== 'done') act = '<button class="btn sm" type="button" data-upd="' + k.id + '">更新</button>';
+    else act = S.updating[k.id] === 'done' ? '<span class="done" role="status">' + ic('check') + '已是最新</span>' : '<button class="btn sm ghost" type="button" data-upd="' + k.id + '">更新</button>';
+    const to = k.stale && S.updating[k.id] !== 'done' ? '到 ' + k.to + '，可更新到 ' + k.stale : '到 ' + (S.updating[k.id] === 'done' && k.stale ? k.stale : k.to);
+    const meta = '<span class="nw">' + esc(to) + '</span> · <span class="nw">占用 ' + esc(k.size) + '</span>' + (k.note ? ' · ' + esc(k.note) : '') + (k.view ? ' · 能在这里预览，不能放进规则回测' : '') + (k.gloss ? '<br>' + esc(k.gloss) : '');
+    return '<li><span class="k-name">' + esc(k.name) + view + '</span><span class="k-meta">' + meta + '</span><span class="k-act">' + act + '</span></li>';
+  }
+
+  function bindData() {
+    const c = $('#content');
+    c.onclick = (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      const a = b.dataset.act;
+      if (a === 'sample') { S.tables = defaultTables().slice(0, 4); toast('示例数据包已导入：4 张表。下一步去搭规则。'); render(); return; }
+      if (a === 'pick') { $('#file-in').click(); return; }
+      if (a === 'minute') { openMinutes(); return; }
+      if (a === 'key') { saveKey(); return; }
+      if (a === 'key-change') { S.keyEdit = true; render(); $('#key-in').focus(); return; }
+      if (a === 'key-cancel') { S.keyEdit = false; render(); $('[data-act="key-change"]').focus(); return; }
+      if (a === 'key-eye') { const i = $('#key-in'), show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.setAttribute('aria-pressed', show); b.setAttribute('aria-label', show ? '隐藏 Key' : '显示 Key'); return; }
+      if (a === 'key-remove') { const old = S.key; S.key = null; render(); toast('Key 已从钥匙串移除。', { label: '撤销', run: () => { S.key = old; render(); } }, () => $('[data-act="key-change"]') || $('#key-in')); return; }
+      if (a === 'terms-view') { openTerms(true); return; }
+      if (a === 'upd-all') { S.kinds.filter((k) => k.on && !k.minute).forEach((k) => upd(k.id)); return; }
+      if (b.dataset.upd) { upd(b.dataset.upd); return; }
+      if (b.dataset.prev) { S.preview = S.preview === b.dataset.prev ? null : b.dataset.prev; render(); const nb = $('[data-prev="' + b.dataset.prev + '"]'); nb && nb.focus(); return; }
+      if (b.dataset.exp) { const t = S.tables.find((x) => x.id === b.dataset.exp); toast('已导出「' + esc(t.name.replace(/\.csv$/, '')) + '.csv」，放在「下载」文件夹里（示意）。', { label: '打开所在文件夹', run: () => {} }); return; }
+      if (b.dataset.del) {
+        const i = S.tables.findIndex((x) => x.id === b.dataset.del), t = S.tables[i];
+        S.tables.splice(i, 1); if (S.preview === t.id) S.preview = null; render();
+        toast('已移除「' + esc(t.name) + '」。', { label: '撤销', run: () => { S.tables.splice(i, 0, t); render(); } },
+          () => $('[data-prev="' + t.id + '"]') || $$('[data-prev]')[Math.min(i, $$('[data-prev]').length - 1)] || $('#drop button'));
+      }
+    };
+    const drop = $('#drop');
+    if (drop) {
+      drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+      drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) importFile(f.name); });
+    }
+  }
+  $('#file-in').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) importFile(f.name); e.target.value = ''; });
+  function importFile(name) {
+    if (/分钟|1min|minute/i.test(name)) { openMinutes(); return; }
+    if (/\.zip$/i.test(name)) {
+      if (!S.tables.find((t) => t.id === 't-etf')) { S.tables.push(defaultTables()[1]); toast('认出来了：这是「ETF 日线」数据包，已导入 1 张表。'); }
+      else toast('这个数据包里的表已经导入过了，没有重复导入。');
+      render(); return;
+    }
+    if (/\.(csv|xlsx?|xls)$/i.test(name)) {
+      if (!S.tables.find((t) => t.id === 't-own')) S.tables.push(Object.assign(defaultTables()[4], { name: name }));
+      toast('已导入「' + esc(name) + '」。认出了日期、开盘、最高、最低、收盘、成交量 6 列。'); render(); return;
+    }
+    toast('认不出这个文件。请放 .zip 数据包，或者 CSV、Excel 表格。');
+  }
+  function upd(id) {
+    S.updating[id] = 'run'; render();
+    setTimeout(() => { S.updating[id] = 'done'; render(); }, 900);
+  }
+  function saveKey() {
+    const v = $('#key-in').value.trim();
+    if (!v) { $('#key-in').setAttribute('aria-invalid', 'true'); $('#key-help').textContent = '先把 Key 粘贴到上面的框里。Key 一般以 zsk_ 开头。'; $('#key-in').focus(); return; }
+    openTerms(false, v);
+  }
+  function openTerms(viewOnly, keyVal) {
+    const d = $('#dlg-terms'), ok = $('#terms-ok'), go = $('#terms-go');
+    ok.checked = false; go.disabled = true;
+    ok.closest('label').hidden = !!viewOnly;
+    go.hidden = !!viewOnly;
+    d.querySelector('[value="cancel"]').textContent = viewOnly ? '关闭' : '先不用';
+    ok.onchange = () => (go.disabled = !ok.checked);
+    d.onclose = () => {
+      if (viewOnly) return;
+      if (d.returnValue === 'ok' && ok.checked) {
+        S.key = { tail: keyVal.slice(-4).toUpperCase() }; S.keyEdit = false;
+        render(); toast('Key 已保存到系统钥匙串。下面列出了它能用的数据。');
+      } else toast(S.key ? '没有同意条款，新 Key 没有保存，旧的 Key 照常能用。' : '没有同意条款，Key 没有保存。示例数据包和自己的表格照样能用。');
+    };
+    d.showModal();
+  }
+  function openMinutes() {
+    const d = $('#dlg-mins');
+    const years = [2021, 2022, 2023, 2024, 2025];
+    $('#mins-years').innerHTML = '<legend>年份</legend>' + years.map((y) => '<label class="check"><input type="checkbox" name="y" value="' + y + '"' + (y === 2025 ? ' checked' : '') + '> ' + y + ' 年</label>').join('');
+    $('#mins-stocks').innerHTML = '<legend>股票</legend>' + ['A', 'B', 'C'].map((x) => '<label class="check"><input type="checkbox" name="st" value="' + x + '" checked> 示例股票 ' + x + '</label>').join('');
+    const calc = () => {
+      const ny = $$('#mins-years input:checked').length, ns = $$('#mins-stocks input:checked').length;
+      const gb = ny * ns * 0.8;
+      $('#mins-size').textContent = gb ? gb.toFixed(1) + ' GB' : '0 GB';
+      $('#mins-free').textContent = '（这台电脑还剩 212 GB，示意）';
+      $('#mins-go').disabled = !gb;
+      $('#mins-hint').textContent = gb ? '共 ' + ny + ' 年 × ' + ns + ' 只，每年每只约 0.8 GB' : '至少选一年和一只股票';
+    };
+    d.oninput = calc; calc();
+    d.onclose = () => {
+      if (d.returnValue !== 'ok') return;
+      const ny = $$('#mins-years input:checked').map((x) => x.value), ns = $$('#mins-stocks input:checked').length;
+      if (!S.tables.find((t) => t.id === 't-min')) S.tables.push({ id: 't-min', name: '示例股票 1 分钟', src: '数据包', kind: 'A股 1 分钟', series: [], minute: true,
+        desc: ns + ' 只示例股票，' + ny.join('、') + ' 年，每分钟一行', rows: ny.length * ns * 58560 });
+      render(); toast('分钟数据已导入，约占 ' + (ny.length * ns * 0.8).toFixed(1) + ' GB。');
+    };
+    d.showModal();
+  }
+
+  // ---------- 2 搭规则 ----------
+  function seriesOptions() {
+    const avail = new Set(S.tables.flatMap((t) => t.series));
+    const groups = [['A股', '股票'], ['ETF', 'ETF'], ['可转债', '可转债'], ['股指期货', '股指期货']];
+    return groups.map(([label, kind]) => {
+      const opts = DATA.all.filter((s) => s.kind === kind && avail.has(s.name));
+      return opts.length ? '<optgroup label="' + label + '">' + opts.map((s) => '<option' + (s.name === S.rule.series ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') + '</optgroup>' : '';
+    }).join('');
+  }
+  function renderRules() {
+    if (!S.tables.length) { needData('搭规则'); return; }
+    const R = S.rule, s = DATA.byName[R.series], T = ZS.TEMPLATES;
+    head('搭规则', '挑一个模板，把空格里的数字改成想试的。回测：用过去的数据，看这条规则当时会怎样。', '');
+    const card = (k) => '<button type="button" class="tpl" role="radio" aria-checked="' + (k === R.template) + '" tabindex="' + (k === R.template ? 0 : -1) + '" data-tpl="' + k + '"><span class="t-name">' + T[k].name + ic('check') + '</span><span class="t-blurb">' + T[k].blurb + '</span></button>';
+    const tpls = TPL_GROUPS.map((row) => '<div class="tpl-row">' + row.map((g) => '<div class="tpl-g" role="presentation" style="grid-column:span ' + g[1].length + '"><span class="tpl-gl" aria-hidden="true">' + g[0] + '</span><div class="tpl-gc" style="grid-template-columns:repeat(' + g[1].length + ',minmax(0,1fr))">' + g[1].map(card).join('') + '</div></div>').join('') + '</div>').join('');
+    const fut = isFut(s);
+    const lot = ZS.lotCost(s, s.dates.indexOf(R.from));
+    const futBox = fut ? '<div class="wide explain"><b>先说清楚股指期货的三件事。</b><br>' +
+      '<b>合约乘数</b>：价格每变 1 点，1 手赚或亏 ' + s.mult + ' 元。开始那天价格约 ' + nf.format(s.open[s.dates.indexOf(R.from)]) + ' 点，1 手的合约价值约 ' + nf.format(lot) + ' 元。<br>' +
+      '<b>保证金</b>：真实交易时只要先交合约价值的一部分（示意按 12%，约 ' + nf.format(lot * 0.12) + ' 元），涨跌对本金的影响会放大好几倍。这里按全额算、不放大，方便和一直拿着比较。<br>' +
+      '<b>做多 / 做空</b>：做多是价格涨了赚钱；做空是价格跌了赚钱，涨了亏钱。</div>' : '';
+    const capShort = R.capital < lot, capStep = fut ? 100000 : 1000, capNeed = Math.ceil(lot * 1.01 / capStep) * capStep;
+    const f = R.fees, kindFee = ZS.FEES[s.kind];
+    const stamp = kindFee.stamp ? '卖出时收 ' + (kindFee.stamp * 100).toFixed(2) + '%' : '不收';
+    const slipField = fut
+      ? '<label class="field">滑点<span class="unit-in"><input type="number" name="ticks" min="0" max="10" step="1" value="' + f.ticks + '" inputmode="numeric"> 跳</span><small>1 跳是最小的价格变动，这里是 ' + s.tick + ' 点，1 手 ' + nf.format(s.tick * s.mult) + ' 元。开仓、平仓都按差 ' + f.ticks + ' 跳算。</small></label>'
+      : '<label class="field">滑点<span class="unit-in"><input type="number" name="slip" min="0" max="5" step="0.05" value="' + f.slip + '" inputmode="decimal"> %</span><small>真实成交价常比看到的价格差一点。买按高一点、卖按低一点算。</small></label>';
+    const content =
+      '<div class="rules-grid"><div class="col">' +
+      '<section aria-labelledby="s1"><h2 class="sec-title" id="s1"><span class="n" aria-hidden="true">1</span>选一个模板</h2><div class="tpls" role="radiogroup" aria-labelledby="s1">' + tpls + '</div></section>' +
+      '<section aria-labelledby="s2"><h2 class="sec-title" id="s2"><span class="n" aria-hidden="true">2</span>把空格填上<span class="faint xs" style="font-weight:400">鼠标放到空格上，或者用 Tab 键移过去，会出现说明</span></h2>' +
+      '<div class="panel"><div class="sentence" id="sentence">' + sentenceHtml() + '</div><div id="rule-err"></div>' +
+      '<div class="meaning"><h3>这条规则的意思</h3><p id="meaning" aria-live="polite">' + esc(meaning(R)) + '</p></div></div></section>' +
+      '<section aria-labelledby="s3"><h2 class="sec-title" id="s3"><span class="n" aria-hidden="true">3</span>用哪一只、哪段时间、多少钱</h2>' +
+      '<div class="panel panel-b"><div class="setup">' +
+      '<label class="field">买卖哪一只（也叫「标的」）<select name="series" id="f-series">' + seriesOptions() + '</select><small>列表来自数据页导入的表。指数不能直接买卖，所以不在这里。' + (GLOSS[s.kind] ? GLOSS[s.kind] : '') + '</small></label>' +
+      '<div class="field"><span id="date-l">时间段</span><div class="date-row" role="group" aria-labelledby="date-l"><input type="date" name="from" aria-label="开始日期" value="' + R.from + '" min="' + s.dates[0] + '" max="' + s.dates[s.dates.length - 1] + '"><span class="faint">到</span><input type="date" name="to" aria-label="结束日期" value="' + R.to + '" min="' + s.dates[0] + '" max="' + s.dates[s.dates.length - 1] + '"></div>' +
+      '<div class="chips"><button type="button" class="btn sm" data-range="all">全部</button><button type="button" class="btn sm" data-range="3">最近 3 年</button><button type="button" class="btn sm" data-range="1">最近 1 年</button></div><div id="date-err"></div></div>' +
+      '<label class="field">本金<span class="unit-in"><input type="number" name="capital" min="1000" step="1000" value="' + R.capital + '" inputmode="numeric"' + (capShort ? ' aria-invalid="true" aria-describedby="cap-err"' : '') + '> 元</span>' +
+      (capShort ? '<span class="err" id="cap-err" style="margin:4px 0 0">' + ic('alert') + '<span>1 手约需 ' + yuan(lot) + '，请把本金调到 ' + yuan(capNeed) + '以上。<button type="button" class="btn link" data-cap="' + capNeed + '">改成 ' + yuan(capNeed) + '</button></span></span>' : '<small>开始时手里有多少钱。' + (fut ? '期指每次开 1 手，合约价值不超过本金。' : '') + '</small>') + '</label>' +
+      (fut ? '<div class="field"><span id="side-l">方向</span><div class="seg" role="group" aria-labelledby="side-l"><button type="button" data-side="long" aria-pressed="' + (R.side === 'long') + '">做多</button><button type="button" data-side="short" aria-pressed="' + (R.side === 'short') + '">做空</button></div></div>' + futBox : '') +
+      '<div class="wide" id="fees"><h3 class="small" style="margin-bottom:6px">交易成本 <span class="faint xs" style="font-weight:400">每次买卖都要付。默认值是常见水平，可以改成自己账户的。</span></h3><div class="fees">' +
+      '<label class="field">佣金率<span class="unit-in">万分之 <input type="number" name="rate" min="0" max="30" step="0.1" value="' + f.rate + '" inputmode="decimal"></span><small>交给券商的钱，按成交金额算。万分之 ' + f.rate + ' 就是 1 万元收 ' + f.rate + ' 元。</small></label>' +
+      '<label class="field">最低佣金<span class="unit-in"><input type="number" name="min" min="0" max="50" step="1" value="' + f.min + '" inputmode="numeric"> 元</span><small>一次买卖再小，佣金也至少收这么多。</small></label>' +
+      '<div class="field">印花税<span class="unit-in" style="height:32px;color:var(--text)">' + stamp + '</span><small>按国家规定收，这里不能改。</small></div>' + slipField +
+      '</div></div></div></div></section></div>' +
+      '<aside class="rail" aria-label="开始回测"><div class="panel"><div class="panel-h"><h2 class="grow">准备好了就开始</h2></div><div class="panel-b summary"><dl id="sum"></dl></div>' +
+      '<div class="panel-b go" style="border-top:1px solid var(--border)"><button class="btn primary lg" type="button" id="go" title="快捷键 ' + MOD + ' + 回车">开始回测</button><p class="xs faint" id="go-hint">大约 1 秒。跑完会自动打开「看结果」。也可以按 <kbd>' + MOD + '</kbd> + <kbd>回车</kbd>。</p></div></div>' +
+      '<p class="xs faint" style="padding:0 4px">回测只用过去的数据，算的是「当时如果这样做会怎样」。</p></aside></div>';
+    $('#content').innerHTML = content;
+    updateSummary(); validateRule(false);
+    bindRules();
+  }
+  function sentenceHtml() {
+    const R = S.rule, p = R.params[R.template];
+    return parts(R).map((x) => {
+      if (typeof x === 'string') return '<span>' + esc(x) + '</span>';
+      const id = 'b-' + x.k, tid = 'tip-' + x.k;
+      const ctl = x.opts
+        ? '<select id="' + id + '" name="' + x.k + '" data-k="' + x.k + '" aria-describedby="' + tid + '" aria-label="' + esc(x.tip.split('：')[0].replace(/[「」]/g, '')) + '">' + x.opts.map((o) => '<option value="' + o[0] + '"' + (p[x.k] === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>'
+        : '<input id="' + id + '" name="' + x.k + '" type="number" inputmode="numeric" data-k="' + x.k + '" value="' + p[x.k] + '" min="' + x.min + '" max="' + x.max + '" step="1" style="--ch:' + String(p[x.k]).length + '" aria-describedby="' + tid + '" aria-label="' + esc(x.tip.split(/[：。，]/)[0]) + '">';
+      return '<span class="blank">' + ctl + (x.unit ? '<span>' + x.unit + '</span>' : '') + '<span class="tip" role="tooltip" id="' + tid + '">' + esc(x.tip) + '</span></span>';
+    }).join('');
+  }
+  function validateRule(focus) {
+    const R = S.rule, t = ZS.TEMPLATES[R.template], p = R.params[R.template];
+    let err = null;
+    parts(R).forEach((x) => { if (typeof x === 'object' && !x.opts && !err) { const v = p[x.k]; if (!Number.isFinite(v) || v < x.min || v > x.max) err = { field: x.k, msg: '这个空格要填 ' + x.min + ' 到 ' + nf.format(x.max) + ' 之间的整数。' }; } });
+    if (!err) err = t.validate(p);
+    $$('#sentence input').forEach((i) => i.removeAttribute('aria-invalid'));
+    const box = $('#rule-err');
+    if (err) {
+      const el = $('#b-' + err.field); el && el.setAttribute('aria-invalid', 'true');
+      box.innerHTML = '<p class="err" role="alert">' + ic('alert') + '<span>' + esc(err.msg) + '</span></p>';
+      if (focus && el) el.focus();
+    } else box.innerHTML = '';
+    const s = DATA.byName[R.series];
+    const capErr = R.capital < ZS.lotCost(s, s.dates.indexOf(R.from));
+    const dateErr = !(R.from < R.to) ? '开始日期要早于结束日期。' : null;
+    $('#date-err').innerHTML = dateErr ? '<p class="err" role="alert" style="margin:6px 0 0">' + ic('alert') + '<span>' + dateErr + '</span></p>' : '';
+    $$('.date-row input').forEach((i) => (dateErr ? i.setAttribute('aria-invalid', 'true') : i.removeAttribute('aria-invalid')));
+    if (focus && !err && dateErr) $('input[name="from"]').focus();
+    else if (focus && !err && capErr) $('input[name="capital"]').focus();
+    return !err && !capErr && !dateErr;
+  }
+  function updateSummary() {
+    const R = S.rule, s = DATA.byName[R.series];
+    const a = s.dates.indexOf(R.from), b = s.dates.indexOf(R.to);
+    const n = b - a + 1;
+    $('#sum').innerHTML = '<dt>模板</dt><dd>' + ZS.TEMPLATES[R.template].name + '</dd><dt>标的</dt><dd>' + esc(R.series) + (isFut(s) ? '，' + (R.side === 'short' ? '做空' : '做多') : '') + '</dd>' +
+      '<dt>时间段</dt><dd class="num">' + R.from + '<br>到 ' + R.to + '</dd><dt>交易日</dt><dd class="num">' + (n > 0 ? nf.format(n) + ' 天，约 ' + (n / 244).toFixed(1) + ' 年' : '—') + '</dd>' +
+      '<dt>本金</dt><dd class="num">' + nf.format(R.capital) + ' 元</dd>' +
+      '<dt>交易成本</dt><dd><button type="button" class="btn link" data-goto="fees">' + (isFut(s) ? '万分之 ' + R.fees.rate + '，滑点 ' + R.fees.ticks + ' 跳' : '万分之 ' + R.fees.rate + '，最低 ' + R.fees.min + ' 元，滑点 ' + R.fees.slip + '%') + '</button></dd>';
+    $('#meaning').textContent = meaning(R);
+  }
+  function snapDate(s, d, after) {
+    if (s.dates.includes(d)) return d;
+    const i = s.dates.findIndex((x) => x > d);
+    if (i < 0) return s.dates[s.dates.length - 1];
+    return after ? s.dates[i] : s.dates[Math.max(0, i - 1)];
+  }
+  function bindRules() {
+    const c = $('#content'), R = S.rule;
+    c.onclick = (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.tpl) { R.template = b.dataset.tpl; renderRules(); $('[data-tpl="' + R.template + '"]').focus(); return; }
+      if (b.dataset.side) { R.side = b.dataset.side; renderRules(); $('[data-side="' + R.side + '"]').focus(); return; }
+      if (b.dataset.cap) { R.capital = +b.dataset.cap; renderRules(); $('input[name="capital"]').focus(); return; }
+      if (b.dataset.range) {
+        const s = DATA.byName[R.series], last = s.dates[s.dates.length - 1];
+        R.to = last;
+        if (b.dataset.range === 'all') R.from = s.dates[0];
+        else { const y = +last.slice(0, 4) - +b.dataset.range; R.from = snapDate(s, y + last.slice(4), true); }
+        renderRules(); return;
+      }
+      if (b.dataset.goto) { const el = document.getElementById(b.dataset.goto); el.scrollIntoView({ block: 'center' }); el.querySelector('input').focus({ preventScroll: true }); return; }
+      if (b.id === 'go') runBacktest(b);
+    };
+    // 模板卡片：方向键切换（单选组）
+    $('.tpls').addEventListener('keydown', (e) => {
+      const keys = TPL_ORDER, i = keys.indexOf(R.template);
+      const d = { ArrowRight: 1, ArrowDown: 5, ArrowLeft: -1, ArrowUp: -5 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      R.template = keys[(i + d + keys.length) % keys.length]; renderRules(); $('[data-tpl="' + R.template + '"]').focus();
+    });
+    $('#sentence').addEventListener('keydown', (e) => { if (e.key === 'Escape') { const b = e.target.closest('.blank'); b && b.classList.add('tip-off'); } });
+    $('#sentence').addEventListener('focusout', (e) => { const b = e.target.closest('.blank'); b && b.classList.remove('tip-off'); });
+    $('#sentence').addEventListener('mouseleave', () => $$('.blank.tip-off').forEach((b) => b.classList.remove('tip-off')));
+    c.oninput = (e) => {
+      const t = e.target;
+      if (t.dataset.k) {
+        const p = R.params[R.template];
+        p[t.dataset.k] = t.tagName === 'SELECT' ? t.value : t.value === '' ? NaN : Math.round(+t.value);
+        if (t.tagName === 'INPUT') t.style.setProperty('--ch', Math.max(1, t.value.length));
+        validateRule(false); updateSummary(); return;
+      }
+      if (t.name === 'capital') { R.capital = +t.value || 0; updateSummary(); return; }
+      if (['rate', 'min', 'slip', 'ticks'].includes(t.name)) { R.fees[t.name] = +t.value || 0; updateSummary(); return; }
+    };
+    c.onchange = (e) => {
+      const t = e.target;
+      if (t.name === 'series') {
+        const s = DATA.byName[t.value]; if (isFut(s) !== isFut(DATA.byName[R.series])) R.capital = isFut(s) ? 2000000 : 10000; R.series = t.value; R.fees = feeInputs(s);
+        R.from = snapDate(s, R.from < s.dates[0] ? s.dates[0] : R.from, true); R.to = snapDate(s, R.to > s.dates[s.dates.length - 1] ? s.dates[s.dates.length - 1] : R.to, false);
+        if (ZS.TEMPLATES[R.template].longOnly && isFut(s)) R.side = 'long';
+        renderRules(); $('#f-series').focus(); return;
+      }
+      if (t.name === 'from' || t.name === 'to') { const s = DATA.byName[R.series]; R[t.name] = snapDate(s, t.value, t.name === 'from'); renderRules(); $('input[name="' + t.name + '"]').focus(); return; }
+      if (t.name === 'capital') { renderRules(); $('input[name="capital"]').focus(); }
+    };
+  }
+  function runBacktest(btn) {
+    if (!validateRule(true)) return;
+    btn.disabled = true; btn.textContent = '正在回测…'; $('#go-hint').textContent = '正在用过去的数据一天一天地算…';
+    setTimeout(() => {
+      S.result = compute(S.rule); S.sel = null; S.markerYear = null;
+      location.hash = '#/results';
+    }, 350);
+  }
+  function needData(where) {
+    head(NAMES[route()], '这一步要用到数据。', '');
+    $('#content').innerHTML = '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">还没有数据，' + where + '这一步没法开始。</p><p style="margin:8px 0 16px">先去数据页放一份数据进来。第一次用，选「用示例数据包」就行。</p><a class="btn primary" href="#/data">去数据页</a></div>';
+  }
+
+  // ---------- 图表 ----------
+  function nice(lo, hi, n) {
+    const span = hi - lo || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw);
+    const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step;
+    const ticks = []; for (let v = a; v <= b + step / 2; v += step) ticks.push(+v.toFixed(6));
+    return { a, b, ticks };
+  }
+  // 通用折线图。series: [{vals, color, dash, label, w}]，dates 与 vals 对齐
+  function lineChart(o) {
+    const W = o.w, H = o.h, L = o.padL || 52, Rt = o.padR || 92, T = 10, B = 24;
+    const n = o.dates.length;
+    let lo = Infinity, hi = -Infinity;
+    o.series.forEach((s) => s.vals.forEach((v) => { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
+    if (o.extra) o.extra.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
+    const sc = nice(lo, hi, o.ticks || 4);
+    const x = (i) => L + (n === 1 ? 0 : i / (n - 1)) * (W - L - Rt);
+    const y = (v) => T + (sc.b - v) / (sc.b - sc.a) * (H - T - B);
+    let g = '';
+    sc.ticks.forEach((t) => { g += '<line class="grid-l" x1="' + L + '" x2="' + (W - Rt) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '"/><text x="' + (L - 6) + '" y="' + (y(t) + 4).toFixed(1) + '" text-anchor="end">' + o.yfmt(t) + '</text>'; });
+    // x 轴：每年或每月一格
+    let lastKey = '';
+    const byMonth = n < 300;
+    o.dates.forEach((d, i) => {
+      const k = byMonth ? d.slice(0, 7) : d.slice(0, 4);
+      if (k !== lastKey) { lastKey = k; if (byMonth && +d.slice(5, 7) % 2 === 0) return; g += '<line class="grid-l" x1="' + x(i).toFixed(1) + '" x2="' + x(i).toFixed(1) + '" y1="' + (H - B) + '" y2="' + (H - B + 4) + '"/><text x="' + (x(i) + 2).toFixed(1) + '" y="' + (H - 6) + '">' + (byMonth ? +d.slice(5, 7) + ' 月' : d.slice(0, 4)) + '</text>'; }
+    });
+    g += '<line class="axis-l" x1="' + L + '" x2="' + (W - Rt) + '" y1="' + (H - B) + '" y2="' + (H - B) + '"/>';
+    if (o.band) {
+      const x0 = x(o.band.from), x1 = x(o.band.to);
+      g += '<rect x="' + x0.toFixed(1) + '" y="' + T + '" width="' + Math.max(2, x1 - x0).toFixed(1) + '" height="' + (H - T - B) + '" fill="var(--band)"/>' +
+        '<text x="' + ((x0 + x1) / 2).toFixed(1) + '" y="' + (T + 13) + '" text-anchor="middle" class="lbl-2 band-l">' + o.band.label + '</text>';
+    }
+    if (o.base != null) g += '<line x1="' + L + '" x2="' + (W - Rt) + '" y1="' + y(o.base).toFixed(1) + '" y2="' + y(o.base).toFixed(1) + '" stroke="var(--border-strong)" stroke-dasharray="1 3"/>';
+    const ends = [];
+    o.series.forEach((s) => {
+      let d = '', pen = false;
+      s.vals.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; });
+      g += '<path d="' + d + '" fill="none" stroke="' + s.color + '" stroke-width="' + (s.w || 2) + '" stroke-linejoin="round"' + (s.dash ? ' stroke-dasharray="' + s.dash + '"' : '') + '/>';
+      if (s.label) { const lv = s.vals[s.vals.length - 1]; ends.push({ y: y(lv), s }); }
+    });
+    // 末端直接标注，避免重叠
+    ends.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 30) ends[i].y = ends[i - 1].y + 30;
+    ends.forEach((e) => { g += '<text x="' + (W - Rt + 8) + '" y="' + (e.y + 1).toFixed(1) + '" class="lbl-strong">' + e.s.label + '</text>' + (e.s.sub ? '<text x="' + (W - Rt + 8) + '" y="' + (e.y + 15).toFixed(1) + '" class="lbl-2">' + e.s.sub + '</text>' : ''); });
+    g += '<line class="hair" id="' + o.id + '-hair" x1="0" x2="0" y1="' + T + '" y2="' + (H - B) + '" visibility="hidden"/>';
+    return { svg: '<svg class="chart" id="' + o.id + '" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="' + esc(o.label) + '" tabindex="0">' + g + '</svg>', x, y, L, Rt, W, H };
+  }
+  // 悬停 / 方向键：十字线 + 提示
+  function attachHover(svgId, n, geo, info) {
+    const svg = document.getElementById(svgId); if (!svg) return;
+    const hair = document.getElementById(svgId + '-hair');
+    const tip = document.createElement('div');
+    tip.className = 'tip'; tip.setAttribute('role', 'status');
+    tip.style.cssText = 'position:absolute;top:0;transform:none;';
+    svg.parentElement.style.position = 'relative';
+    svg.parentElement.appendChild(tip);
+    let cur = n - 1;
+    function show(i) {
+      cur = Math.max(0, Math.min(n - 1, i));
+      const px = geo.x(cur);
+      hair.setAttribute('x1', px); hair.setAttribute('x2', px); hair.setAttribute('visibility', 'visible');
+      tip.innerHTML = info(cur);
+      const left = px / geo.W * 100;
+      tip.style.left = left > 60 ? 'auto' : 'calc(' + left + '% + 10px)';
+      tip.style.right = left > 60 ? 'calc(' + (100 - left) + '% + 10px)' : 'auto';
+      tip.style.opacity = 1; tip.style.visibility = 'visible';
+    }
+    function hide() { hair.setAttribute('visibility', 'hidden'); tip.style.opacity = 0; tip.style.visibility = 'hidden'; }
+    svg.addEventListener('mousemove', (e) => {
+      const r = svg.getBoundingClientRect();
+      const vx = (e.clientX - r.left) / r.width * geo.W;
+      show(Math.round((vx - geo.L) / (geo.W - geo.L - geo.Rt) * (n - 1)));
+    });
+    svg.addEventListener('mouseleave', hide);
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('focus', () => show(cur));
+    svg.addEventListener('keydown', (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1, PageUp: -20, PageDown: 20 }[e.key];
+      if (e.key === 'Home') { e.preventDefault(); show(0); } else if (e.key === 'End') { e.preventDefault(); show(n - 1); } else if (d) { e.preventDefault(); show(cur + d); }
+    });
+  }
+
+  // ---------- 3 看结果 ----------
+  const ST = { pass: ['通过', 'check'], fail: ['没通过', 'x'], na: ['不适用', 'minus'], few: ['样本不足', 'few'] };
+  const stateChip = (k) => '<span class="state ' + k + '">' + ic(ST[k][1]) + ST[k][0] + '</span>';
+
+  function renderResults() {
+    if (!S.tables.length) { needData('看结果'); return; }
+    if (!S.result) {
+      head('看结果', '回测跑完后，结果会出现在这里。', '');
+      $('#content').innerHTML = '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">还没跑过回测。</p><p style="margin:8px 0 16px">去搭规则，挑一个模板，点「开始回测」。</p><a class="btn primary" href="#/rules">去搭规则</a></div>';
+      return;
+    }
+    const X = S.result, R = X.rule, s = X.cfg.series, res = X.res, bh = X.bh;
+    const saved = S.records.some((r) => r.result === X);
+    const sideWord = isFut(s) ? (R.side === 'short' ? '，做空' : '，做多') : '';
+    head('看结果', esc(ruleShort(R)) + ' · ' + esc(s.name) + sideWord + ' · ' + R.from + ' 到 ' + R.to + ' · 本金 ' + nf.format(R.capital) + ' 元',
+      '<a class="btn" href="#/rules">' + ic('back') + '改规则</a>' +
+      (saved ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn primary" type="button" id="save" title="快捷键 ' + MOD + ' + S">' + ic('save') + '存到我的记录</button>'));
+    const buys = res.trades.filter((t) => t.side === 'buy').length, sells = res.trades.length - buys;
+    const dd = res.dd ? '最多从高点回落 ' + pct(res.dd) + '，发生在 ' + ym(s.dates[res.ddFrom]) + ' 到 ' + ym(s.dates[res.ddTo]) + '。' : '一直没有从高点回落过。';
+    const figs =
+      fig('总收益', pct(res.ret, true), '<span class="nw">' + nf.format(R.capital) + ' 元</span>最后变成 <span class="nw">' + nf.format(res.final) + ' 元</span>' + (res.holdingAtEnd ? '（最后一天还拿着，按收盘价算）' : '') + '。') +
+      fig('一直拿着不动', pct(bh.ret, true), '同样的本金，第一天开盘买入，一直拿到最后。') +
+      fig('平均每年', pct(res.annual, true), '也叫「年化」：如果每年都按同样的速度涨跌，平均一年是这么多。') +
+      fig('最多从高点回落', pct(res.dd), res.dd ? '从最高的 <span class="nw">' + nf.format(res.equity[res.ddFrom - res.from]) + ' 元</span>跌到 <span class="nw">' + nf.format(res.equity[res.ddTo - res.from]) + ' 元</span>，发生在 <span class="nw">' + ym(s.dates[res.ddFrom]) + ' 到 ' + ym(s.dates[res.ddTo]) + '</span>。' : dd) +
+      fig('买卖次数', res.trades.length + '<small>次</small>', (isFut(s) ? '开仓 ' + buys + ' 次，平仓 ' : '买 ' + buys + ' 次，卖 ') + sells + ' 次，配成 ' + res.completed + ' 笔完整买卖。') +
+      fig('交易成本', nf.format(res.fees + X.slip) + '<small>元</small>', '佣金和印花税 <span class="nw">' + nf.format(res.fees) + ' 元</span>，滑点约 <span class="nw">' + nf.format(X.slip) + ' 元</span>。');
+    const eq = lineChart({ id: 'eq', w: 720, h: 300, dates: s.dates.slice(res.from, res.to + 1), label: '资金变化：这条规则和一直拿着不动（示例）',
+      series: [
+        { vals: bh.equity, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: '一直拿着', sub: pct(bh.ret, true) },
+        { vals: res.equity, color: 'var(--series-1)', w: 2, label: '这条规则', sub: pct(res.ret, true) },
+      ],
+      base: R.capital,
+      band: res.dd > 0.02 ? { from: res.ddFrom - res.from, to: res.ddTo - res.from, label: '最多回落 ' + pct(res.dd) } : null,
+      yfmt: (v) => (v >= 10000 ? (v / 10000).toFixed(v % 10000 ? 1 : 0) + ' 万' : nf.format(v)) });
+    const H = X.hc;
+    const hItems = H.items.map((c) =>
+      '<li class="h-item"><h3>' + c.title + '</h3>' + stateChip(c.state) + '<p>' + esc(c.text) + '</p>' +
+      (c.rows ? '<table class="mini"><thead><tr><th scope="col"><span class="sr-only">项目</span></th><th scope="col">这条规则</th><th scope="col">一直拿着</th></tr></thead><tbody>' + c.rows.map((r) => '<tr><th scope="row">' + r[0] + '</th><td>' + r[1] + '</td><td>' + r[2] + '</td></tr>').join('') + '</tbody></table>' : '') +
+      '<details class="how"><summary>' + ic('chev') + '怎么算的</summary><div>' + esc(c.how) + '</div></details></li>').join('');
+    const health = '<section class="panel health" aria-labelledby="hc-h"><div class="panel-h"><h2 id="hc-h">体检</h2><span class="grow"></span><span class="h-score">能检查的 <span class="num">' + H.n + '</span> 项里通过 <span class="num">' + H.passed + '</span> 项</span>' +
+      (H.made ? '' : '<p class="h-lost">这个规则在这段时间没赚钱</p>') + '</div>' +
+      '<p class="h-fixed">历史结果不代表以后，体检只说明这个结果有多可靠，不说该不该买。</p><ul class="h-list">' + hItems + '</ul></section>';
+    $('#content').innerHTML =
+      '<div class="res-top"><section class="panel" aria-labelledby="fig-h"><h2 class="sr-only" id="fig-h">主要数字</h2><div class="figs">' + figs + '</div>' +
+      '<div class="chart-wrap"><div class="chart-cap"><span>资金变化（元）<a class="btn link xs" href="#tr-h" data-jump="trades" style="margin-left:10px">往下看每次买卖的原因 ↓</a></span><span class="legend"><span><i class="sw" style="color:var(--series-1)"></i>这条规则</span><span><i class="sw dash" style="color:var(--series-ref)"></i>一直拿着不动</span><span><i class="sw" style="border-top:8px solid var(--band);vertical-align:-2px"></i>最多回落的那段</span></span></div>' + eq.svg + '</div>' + limitNote(s) + '</section>' +
+      health + '</div>' + tradesPanel();
+    attachHover('eq', res.equity.length, eq, (i) => '<b>' + s.dates[res.from + i] + '</b><br>这条规则 ' + nf.format(res.equity[i]) + ' 元<br>一直拿着 ' + nf.format(bh.equity[i]) + ' 元');
+    bindResults();
+  }
+  // 成交限制哪些是估算的、哪些没判断，必须在结果页写明
+  function limitNote(s) {
+    const text = {
+      'ETF': 'ETF 未判断涨跌停成交限制。',
+      '可转债': '可转债的涨跌停价是按规则估算的：2022-08-01 起按昨收上下 20%，上市首日 +57.3% / −43.3%；2022-08-01 以前未判断。',
+      '股指期货': '期指的涨跌停价是估算的：按昨结算价上下 10%，没有处理最后交易日的特殊幅度；保证金按 12% 估算。',
+      '股票': '从数据接口补进来的日线没有涨跌停价，那几天未判断涨跌停成交限制，这里会写明是哪几天（示意）。',
+    }[s.kind];
+    return text ? '<p class="limit-note">' + ic('info') + '<span>' + text + '</span></p>' : '';
+  }
+  function fig(l, v, sub) { return '<div class="fig"><div class="f-l">' + l + '</div><div class="f-v">' + v + '</div><div class="f-s">' + sub + '</div></div>'; }
+
+  function markers() {
+    const X = S.result, res = X.res;
+    const list = res.trades.map((t, k) => ({ id: 't' + k, kind: t.side, i: t.i, t }))
+      .concat(res.events.filter((e) => e.type === 'limitup' || e.type === 'suspend').map((e, k) => ({ id: 'e' + k, kind: e.type, i: e.i, e })));
+    return list.sort((a, b) => a.i - b.i);
+  }
+  function tradesPanel() {
+    const X = S.result, s = X.cfg.series, res = X.res, R = X.rule;
+    const M = markers();
+    const years = [...new Set(s.dates.slice(res.from, res.to + 1).map((d) => d.slice(0, 4)))];
+    if (!S.markerYear) { const sp = M.find((m) => m.kind === 'limitup' || m.kind === 'suspend'); S.markerYear = sp ? s.dates[sp.i].slice(0, 4) : years[0]; }
+    if (!years.includes(S.markerYear)) S.markerYear = years[0];
+    const idx = []; for (let i = res.from; i <= res.to; i++) if (s.dates[i].startsWith(S.markerYear)) idx.push(i);
+    const a = idx[0], b = idx[idx.length - 1];
+    const inYear = M.filter((m) => m.i >= a && m.i <= b);
+    if (!S.sel || !inYear.find((m) => m.id === S.sel)) { const sp = inYear.find((m) => m.kind !== 'buy' && m.kind !== 'sell'); S.sel = (sp || inYear[0] || {}).id || null; }
+    const lines = ZS.TEMPLATES[R.template].lines(R.params[R.template]);
+    const cols = ['var(--series-2)', 'var(--series-7)'];
+    const series = [{ vals: idx.map((i) => s.close[i]), color: 'var(--text-2)', w: 1.5, label: '收盘价' }]
+      .concat(lines.map((l, k) => ({ vals: idx.map((i) => ZS.sma(s.close, l.w, i)), color: cols[k], w: 1.5, label: l.label })));
+    const extra = inYear.map((m) => (m.t ? m.t.px : s.close[m.i]));
+    const ch = lineChart({ id: 'px', w: 760, h: 250, dates: idx.map((i) => s.dates[i]), series, extra, label: s.name + ' ' + S.markerYear + ' 年的价格和买卖点（示例）', padR: 84, ticks: 6, yfmt: (v) => (s.kind === '股指期货' ? nf.format(v) : v.toFixed(v < 10 ? 2 : 1)) });
+    const shape = (k) => ({
+      buy: '<svg viewBox="-7 -7 14 14"><path class="m-buy" d="M0 -6 L6 5 L-6 5 Z"/></svg>',
+      sell: '<svg viewBox="-7 -7 14 14"><path class="m-sell" d="M0 6 L6 -5 L-6 -5 Z"/></svg>',
+      limitup: '<svg viewBox="-7 -7 14 14"><path class="m-limit" d="M0 -6 L6 5 L-6 5 Z"/></svg>',
+      suspend: '<svg viewBox="-7 -7 14 14"><rect class="m-susp" x="-5" y="-5" width="10" height="10"/></svg>',
+    }[k]);
+    const W = words(R);
+    const kindName = { buy: W.buy, sell: W.sell, limitup: '涨停没买进', suspend: '停牌没成交' };
+    const btns = inYear.map((m) => {
+      const v = m.t ? m.t.px : m.kind === 'limitup' ? m.e.px : s.close[m.i];
+      const xp = ch.x(m.i - a) / ch.W * 100, yp = (ch.y(v) + (m.kind === 'buy' || m.kind === 'limitup' ? 9 : -9)) / ch.H * 100;
+      return '<button type="button" class="mk-btn" data-mk="' + m.id + '" aria-pressed="' + (m.id === S.sel) + '" style="left:' + xp.toFixed(2) + '%;top:' + yp.toFixed(2) + '%" aria-label="' + s.dates[m.i] + ' ' + kindName[m.kind] + '">' + shape(m.kind) + '</button>';
+    }).join('');
+    const yearBtns = years.map((y) => '<button type="button" data-year="' + y + '" aria-pressed="' + (y === S.markerYear) + '">' + y + '</button>').join('');
+    const rows = M.map((m) => {
+      const t = m.t;
+      if (t) return '<tr><td class="num">' + s.dates[t.i] + '</td><td>' + kindName[t.side] + '</td><td class="n">' + pxFmt(s, t.px) + '</td><td class="n">' + nf.format(t.n * (isFut(s) ? 1 : s.lot)) + ' ' + qtyWord(s) + '</td><td class="n">' + nf2.format(t.fee) + '</td><td>' + esc(t.why) + '</td></tr>';
+      return '<tr><td class="num">' + s.dates[m.i] + '</td><td>' + kindName[m.kind] + '</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>' + esc(m.e.why) + '</td></tr>';
+    }).join('');
+    return '<section class="panel trades" aria-labelledby="tr-h"><div class="panel-h"><h2 id="tr-h">买卖点</h2><span class="hint grow">点图上的标记，右边会写清楚为什么在这天买卖。</span>' +
+      '<div class="seg" role="group" aria-label="看哪一年">' + yearBtns + '</div></div>' +
+      '<div class="trades-b"><div class="price-area"><div class="chart-cap"><span>价格（' + (isFut(s) ? '点' : '元') + '）</span><span class="legend">' +
+      '<span class="mk">' + shape('buy').replace('<svg', '<svg width="12" height="12"') + W.buy + '</span><span class="mk">' + shape('sell').replace('<svg', '<svg width="12" height="12"') + W.sell + '</span>' +
+      '<span class="mk">' + shape('limitup').replace('<svg', '<svg width="12" height="12"') + '涨停没买进</span><span class="mk">' + shape('suspend').replace('<svg', '<svg width="12" height="12"') + '停牌没成交</span></span></div>' +
+      '<div class="plot">' + ch.svg + btns + '</div></div><div class="why" id="why" aria-live="polite">' + whyHtml(M) + '</div></div>' +
+      '<details class="tbl-all how"><summary>' + ic('chev') + '用表格看全部 ' + res.trades.length + ' 次买卖' + (M.length > res.trades.length ? '和 ' + (M.length - res.trades.length) + ' 次没成交' : '') + '</summary><div class="tbl-scroll" style="padding:0;background:none"><table class="grid"><thead><tr><th>日期</th><th>动作</th><th class="n">成交价</th><th class="n">数量</th><th class="n">佣金和税（元）</th><th>原因</th></tr></thead><tbody>' + rows + '</tbody></table></div></details></section>';
+  }
+  function whyHtml(M) {
+    const X = S.result, s = X.cfg.series, res = X.res, R = X.rule, W = words(R);
+    const m = M.find((x) => x.id === S.sel);
+    if (!m) return '<p class="muted">这一年没有买卖。换一年看看。</p>';
+    const q = qtyWord(s), d = (i) => s.dates[i];
+    let title, body, dl = '';
+    if (m.t) {
+      const t = m.t, amt = t.px * t.q, num = t.n * (isFut(s) ? 1 : s.lot);
+      const act = t.side === 'buy' ? W.buy : W.sell;
+      title = (t.side === 'buy' ? shapeSm('buy') : shapeSm('sell')) + act;
+      body = d(t.sig) + ' 这天' + sp(t.why) + '，次日（' + d(t.i) + '）开盘按 ' + pxFmt(s, t.px) + ' ' + (isFut(s) ? '点' : '元') + act + ' ' + nf.format(num) + ' ' + q + '，' + (t.side === 'sell' && s.kind === '股票' ? '佣金和印花税' : '手续费') + ' ' + nf2.format(t.fee).replace(/\.00$/, '') + ' 元。';
+      dl = '<dt>当天开盘价</dt><dd>' + pxFmt(s, t.raw) + '</dd><dt>算上滑点的成交价</dt><dd>' + pxFmt(s, t.px) + '</dd><dt>成交金额</dt><dd>' + nf.format(amt) + ' 元</dd>';
+      if (t.side === 'sell') { const pnl = res.pairs.filter((p) => p.sell === t.i).reduce((a, p) => a + p.pnl, 0); dl += '<dt>这一笔的盈亏</dt><dd>' + money(pnl, true) + ' 元（已扣成本）</dd>'; }
+    } else if (m.kind === 'limitup') {
+      title = shapeSm('limitup') + '涨停没买进';
+      body = d(m.e.sig) + ' 这天' + sp(m.e.why) + '，本来第二天开盘' + W.buy + '。可是 ' + d(m.i) + ' 一开盘就涨停（' + pxFmt(s, m.e.px) + ' 元），排队的人太多，按规则算作没买进。这次信号作废，等下一次。';
+    } else {
+      title = shapeSm('suspend') + '停牌没成交';
+      const back = s.susp.findIndex((v, i) => i > m.i && !v);
+      body = d(m.e.sig) + ' 这天' + sp(m.e.why) + '，本来第二天开盘' + (m.e.side === 'buy' ? W.buy : W.sell) + '。可是从 ' + d(m.i) + ' 起停牌，没法成交。等到复牌那天（' + d(back) + '）开盘再' + (m.e.side === 'buy' ? W.buy : W.sell) + '。';
+    }
+    const k = M.indexOf(m);
+    return '<div class="w-date">' + d(m.i) + '</div><div class="w-title">' + title + '</div><p>' + esc(body) + '</p>' + (dl ? '<dl>' + dl + '</dl>' : '') +
+      '<div class="nav-mk"><button class="btn sm" type="button" data-step="-1"' + (k <= 0 ? ' disabled' : '') + '>上一个</button><button class="btn sm" type="button" data-step="1"' + (k >= M.length - 1 ? ' disabled' : '') + '>下一个</button></div>';
+  }
+  function sp(w) { return /^\d/.test(w) ? ' ' + w : w; }
+  function shapeSm(k) {
+    const p = { buy: '<path class="m-buy" d="M0 -6 L6 5 L-6 5 Z"/>', sell: '<path class="m-sell" d="M0 6 L6 -5 L-6 -5 Z"/>', limitup: '<path class="m-limit" d="M0 -6 L6 5 L-6 5 Z"/>', suspend: '<rect class="m-susp" x="-5" y="-5" width="10" height="10"/>' }[k];
+    return '<svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true">' + p + '</svg>';
+  }
+  function bindResults() {
+    const c = $('#content');
+    c.onkeydown = (e) => {
+      const y = e.target.dataset && e.target.dataset.year; if (!y) return;
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return;
+      const ys = $$('[data-year]').map((b) => b.dataset.year), k = ys.indexOf(y) + d;
+      if (k < 0 || k >= ys.length) return;
+      e.preventDefault(); S.markerYear = ys[k]; S.sel = null; rerenderTrades(); $('[data-year="' + S.markerYear + '"]').focus();
+    };
+    c.onclick = (e) => {
+      const j = e.target.closest('[data-jump]');
+      if (j) { e.preventDefault(); $('.trades').scrollIntoView({ block: 'start' }); $('[data-year][aria-pressed="true"]').focus({ preventScroll: true }); return; }
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.year) { S.markerYear = b.dataset.year; S.sel = null; rerenderTrades(); $('[data-year="' + S.markerYear + '"]').focus(); return; }
+      if (b.dataset.mk) { S.sel = b.dataset.mk; $$('.mk-btn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.mk === S.sel)); $('#why').innerHTML = whyHtml(markers()); return; }
+      if (b.dataset.step) {
+        const M = markers(), k = M.findIndex((m) => m.id === S.sel) + +b.dataset.step, m = M[k]; if (!m) return;
+        const y = S.result.cfg.series.dates[m.i].slice(0, 4);
+        S.sel = m.id;
+        if (y !== S.markerYear) { S.markerYear = y; rerenderTrades(); } else { $$('.mk-btn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.mk === S.sel)); $('#why').innerHTML = whyHtml(M); }
+        const nb = $('[data-step="' + b.dataset.step + '"]'); (nb && !nb.disabled ? nb : $('[data-step]:not([disabled])')).focus();
+      }
+    };
+    const sv = $('#save');
+    if (sv) sv.onclick = () => { addRecord(S.result); render(); toast('已存为「' + esc(recName(S.result)) + '」。', { label: '去看看', run: () => (location.hash = '#/records') }); };
+  }
+  function rerenderTrades() {
+    const old = $('.trades'); const tmp = document.createElement('div'); tmp.innerHTML = tradesPanel(); old.replaceWith(tmp.firstChild);
+  }
+
+  // ---------- 4 我的记录 ----------
+  let recSeq = 0;
+  function recName(X) { return ruleShort(X.rule) + ' · ' + X.cfg.series.name + (isFut(X.cfg.series) ? (X.rule.side === 'short' ? ' 做空' : ' 做多') : ''); }
+  function recTitle(X) { return ZS.TEMPLATES[X.rule.template].name + ' · ' + X.cfg.series.name + (isFut(X.cfg.series) ? (X.rule.side === 'short' ? ' 做空' : ' 做多') : ''); }
+  function recDetail(X) { const m = ruleShort(X.rule).match(/（(.*)）/); return m ? m[1] : '没有可以改的数字'; }
+  function addRecord(X, when) {
+    S.records.unshift({ id: 'r' + ++recSeq, result: X, when: when || '刚刚' });
+  }
+  function seedRecords() {
+    const mk = (tpl, p, series, when) => {
+      const r = defaultRule(); r.template = tpl; Object.assign(r.params[tpl], p || {}); r.series = series; r.fees = feeInputs(DATA.byName[series]);
+      const s = DATA.byName[series]; r.from = s.dates[0]; r.to = s.dates[s.dates.length - 1];
+      return [compute(r), when];
+    };
+    const list = [mk('aboveMa', {}, '示例 ETF', '12-20 21:40'), mk('grid', {}, '示例股票 A', '12-21 20:15'), mk('maCross', { fast: 10, slow: 30 }, '示例股票 A', '12-22 19:02')];
+    list.forEach(([x, w]) => addRecord(x, w));
+    addRecord(S.result, '12-23 22:31');
+    S.picked = [S.records[0].id, S.records[2].id];
+  }
+  function renderRecords() {
+    head('我的记录', '存下来的回测都在这里。勾选两条，右边会并排比较。', '<a class="btn" href="#/rules">' + ic('rule') + '再搭一条规则</a>');
+    S.picked = S.picked.filter((id) => S.records.find((r) => r.id === id));
+    const colors = ['var(--series-1)', 'var(--series-2)'];
+    const list = S.records.map((r) => {
+      const X = r.result, k = S.picked.indexOf(r.id);
+      const sw = k >= 0 ? '<span class="swatch' + (k === 1 ? ' dash' : '') + '" style="color:' + colors[k] + '" aria-hidden="true"></span>' : '';
+      const full = S.picked.length >= 2 && k < 0;
+      return '<li class="rec' + (k >= 0 ? ' picked' : '') + '"><input type="checkbox" name="pick" id="cb-' + r.id + '" data-pick="' + r.id + '"' + (k >= 0 ? ' checked' : '') + (full ? ' disabled aria-describedby="pick-hint"' : '') + '>' +
+        '<label class="r-name" for="cb-' + r.id + '">' + sw + esc(recTitle(X)) + '</label>' +
+        '<span class="r-sub">' + esc(recDetail(X)) + '</span>' +
+        '<span class="r-num"><span class="nw">总收益 ' + pct(X.res.ret, true) + '</span> · <span class="nw">能检查的 ' + X.hc.n + ' 项里通过 ' + X.hc.passed + ' 项</span></span>' +
+        '<span class="r-num">' + X.rule.from + ' 到 ' + X.rule.to + '</span>' +
+        '<span class="r-num"><span class="nw">本金 ' + nf.format(X.rule.capital) + ' 元</span> · <span class="nw">存于 ' + r.when + '</span></span>' +
+        '<span class="r-acts"><button class="btn sm" type="button" data-open="' + r.id + '">打开结果</button><button class="btn sm ghost" type="button" data-edit="' + r.id + '">照这条改规则</button></span>' +
+        '<button class="btn sm ghost r-del" type="button" data-del="' + r.id + '" aria-label="删除这条记录：' + esc(recName(X)) + '">' + ic('trash') + '</button></li>';
+    }).join('');
+    const left = '<section class="panel" aria-labelledby="rl-h"><div class="panel-h"><h2 id="rl-h" class="grow">存下来的回测</h2><span class="hint" id="pick-hint">' + (S.picked.length >= 2 ? '已选 2 条。想换一条，先取消一条' : '已选 ' + S.picked.length + ' / 2') + '</span></div>' +
+      (S.records.length ? '<ul class="recs">' + list + '</ul>' : '<div class="panel-b"><p class="muted small">还没有存过。在「看结果」页点「存到我的记录」。</p></div>') + '</section>';
+    $('#content').innerHTML = '<div class="rec-grid">' + left + '<div id="cmp">' + compareHtml(colors) + '</div></div>';
+    if (S.picked.length === 2) {
+      const [A, B] = S.picked.map((id) => S.records.find((r) => r.id === id).result);
+      const cd = window.__cmpData; void A; void B;
+      attachHover('cmp-ch', cd.dates.length, window.__cmpGeo, (i) => '<b>' + cd.dates[i] + '</b><br>A ' + (cd.vA[i] != null ? nf.format(cd.vA[i]) + ' 元' : '—') + '<br>B ' + (cd.vB[i] != null ? nf.format(cd.vB[i]) + ' 元' : '—'));
+    }
+    bindRecords();
+  }
+  function compareHtml(colors) {
+    if (S.picked.length < 2) return '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">' + (S.picked.length ? '再勾一条，就能并排比较。' : '在左边勾选两条记录。') + '</p><p style="margin-top:6px">比较会列出主要数字、两条资金曲线和两份体检。</p></div>';
+    const [A, B] = S.picked.map((id) => S.records.find((r) => r.id === id).result);
+    const row = (l, f) => '<tr><th scope="row">' + l + '</th><td class="n">' + f(A) + '</td><td class="n">' + f(B) + '</td></tr>';
+    const hd = (X, k) => '<th scope="col" class="n"><span class="swatch' + (k ? ' dash' : '') + '" style="color:' + colors[k] + ';margin-right:6px" aria-hidden="true"></span>' + (k ? 'B' : 'A') + '<span class="cn">' + esc(recTitle(X)) + '<br>' + esc(recDetail(X)) + '</span></th>';
+    const figs = '<section class="panel" aria-labelledby="c1"><div class="panel-h"><h2 id="c1" class="grow">主要数字</h2>' + SAMPLE + '</div><table class="grid"><thead><tr><th scope="col" style="width:30%"><span class="sr-only">项目</span></th>' + hd(A, 0) + hd(B, 1) + '</tr></thead><tbody>' +
+      row('总收益', (X) => pct(X.res.ret, true)) + row('一直拿着不动', (X) => pct(X.bh.ret, true)) + row('平均每年', (X) => pct(X.res.annual, true)) +
+      row('最多从高点回落', (X) => pct(X.res.dd) + '<span class="faint xs">（' + ym(X.cfg.series.dates[X.res.ddFrom]) + ' 到 ' + ym(X.cfg.series.dates[X.res.ddTo]) + '）</span>') +
+      row('买卖次数', (X) => X.res.trades.length + ' 次') + row('交易成本', (X) => nf.format(X.res.fees + X.slip) + ' 元') +
+      row('时间段', (X) => X.rule.from + ' 到 ' + X.rule.to) + '</tbody></table></section>';
+    const dA = A.cfg.series.dates.slice(A.res.from, A.res.to + 1), dB = B.cfg.series.dates.slice(B.res.from, B.res.to + 1);
+    const dates = [...new Set(dA.concat(dB))].sort();
+    const mA = new Map(dA.map((d, i) => [d, A.res.equity[i]])), mB = new Map(dB.map((d, i) => [d, B.res.equity[i]]));
+    const vA = dates.map((d) => (mA.has(d) ? mA.get(d) : null)), vB = dates.map((d) => (mB.has(d) ? mB.get(d) : null));
+    window.__cmpData = { dates, vA, vB };
+    const sameRange = dA[0] === dB[0] && dA[dA.length - 1] === dB[dB.length - 1];
+    const ch = lineChart({ id: 'cmp-ch', w: 720, h: 210, dates, label: '两条记录的资金变化（示例）', base: A.rule.capital, padR: 70,
+      series: [{ vals: vA, color: colors[0], w: 2, label: 'A', sub: pct(A.res.ret, true) }, { vals: vB, color: colors[1], dash: '6 4', w: 2, label: 'B', sub: pct(B.res.ret, true) }],
+      yfmt: (v) => (v >= 10000 ? (v / 10000).toFixed(v % 10000 ? 1 : 0) + ' 万' : nf.format(v)) });
+    window.__cmpGeo = ch;
+    const chart = '<section class="panel" aria-labelledby="c2"><div class="panel-h"><h2 id="c2" class="grow">资金变化</h2>' + (sameRange ? '' : '<span class="hint">两条的时间段不一样，按日期对齐</span>') + '<span class="legend"><span><i class="sw" style="color:' + colors[0] + '"></i>A</span><span><i class="sw dash" style="color:' + colors[1] + '"></i>B</span></span></div><div class="chart-wrap">' + ch.svg + '</div></section>';
+    const hrow = (k) => { const a = A.hc.items[k], b = B.hc.items[k]; return '<tr><th scope="row" class="small" style="font-weight:550">' + a.title + '</th><td class="state-cell">' + stateChip(a.state) + '<p>' + esc(a.text) + '</p></td><td class="state-cell">' + stateChip(b.state) + '<p>' + esc(b.text) + '</p></td></tr>'; };
+    const hsum = (X) => '能检查的 ' + X.hc.n + ' 项里通过 ' + X.hc.passed + ' 项' + (X.hc.made ? '' : '<br><span class="small" style="font-weight:600">这个规则在这段时间没赚钱</span>');
+    const hc = '<section class="panel" aria-labelledby="c3"><div class="panel-h"><h2 id="c3" class="grow">体检</h2></div><p class="h-fixed">历史结果不代表以后，体检只说明这个结果有多可靠，不说该不该买。</p><table class="grid"><thead><tr><th scope="col" style="width:28%"><span class="sr-only">体检项</span></th><th scope="col">A：' + hsum(A) + '</th><th scope="col">B：' + hsum(B) + '</th></tr></thead><tbody>' +
+      [0, 1, 2, 3, 4].map(hrow).join('') + '</tbody></table></section>';
+    return '<div class="cmp">' + figs + chart + hc + '</div>';
+  }
+  function bindRecords() {
+    const c = $('#content');
+    c.onchange = (e) => {
+      const id = e.target.dataset.pick; if (!id) return;
+      if (e.target.checked) { if (S.picked.length < 2) S.picked.push(id); } else S.picked = S.picked.filter((x) => x !== id);
+      renderRecords(); $('#cb-' + id).focus();
+    };
+    c.onclick = (e) => {
+      const o = e.target.closest('button[data-open],button[data-edit]');
+      if (o) {
+        const r = S.records.find((x) => x.id === (o.dataset.open || o.dataset.edit));
+        if (o.dataset.open) { S.result = r.result; S.sel = null; S.markerYear = null; location.hash = '#/results'; }
+        else {
+          const prev = S.rule;
+          S.rule = JSON.parse(JSON.stringify(r.result.rule)); location.hash = '#/rules';
+          toast('已把「' + esc(recName(r.result)) + '」的设置放进搭规则。', { label: '撤销', run: () => { S.rule = prev; render(); } });
+        }
+        return;
+      }
+      const b = e.target.closest('button[data-del]'); if (!b) return;
+      const i = S.records.findIndex((r) => r.id === b.dataset.del), r = S.records[i];
+      S.records.splice(i, 1); renderNav(); renderRecords();
+      toast('已删除「' + esc(recName(r.result)) + '」。', { label: '撤销', run: () => { S.records.splice(i, 0, r); render(); } },
+        () => $('#cb-' + r.id) || $$('.rec input')[Math.min(i, $$('.rec input').length - 1)] || $('#rl-h'));
+    };
+  }
+
+  // ---------- 快捷键 ----------
+  document.addEventListener('keydown', (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod || e.altKey) return;
+    if (/^[1-4]$/.test(e.key)) { e.preventDefault(); location.hash = '#/' + ROUTES[+e.key - 1]; return; }
+    if (e.key === 'Enter' && route() === 'rules') { const g = $('#go'); if (g && !g.disabled) { e.preventDefault(); runBacktest(g); } return; }
+    if ((e.key === 's' || e.key === 'S') && route() === 'results') { const sv = $('#save'); e.preventDefault(); if (sv) sv.click(); else if (S.result) toast('这次结果已经存过了，在「我的记录」里。'); }
+  });
+
+  // ---------- 启动 ----------
+  if (!firstRun) { S.result = compute(S.rule); seedRecords(); }
+  applyThemeBtn();
+  if (!location.hash) history.replaceState(null, '', location.pathname + location.search + '#/data');
+  render();
+})();
