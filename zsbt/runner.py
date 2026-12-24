@@ -20,6 +20,7 @@ from pathlib import Path
 import duckdb
 
 from . import check, health, lint, notes, script
+from .market import CUT_OFF
 from .metrics import round_trips, summarize
 
 LOW_MEMORY = 1.6e9  # 全市场 10 年实测要 1.8 GB 左右，可用的比这还少就先建议 3 年
@@ -121,7 +122,8 @@ def work(spec: dict, send) -> None:
                       "peak": _peak(), "bench": bench, "records": r.records, "pos": pos,
                       "sum": {**asdict(first[1]), "open_trips": sum(x.closed is None for x in first[2]),
                               "zero": zero},
-                      "notes": notes.script_notes(res, r.unmarked_days()) + [notes.ORDER_SIZE],
+                      "notes": notes.script_notes(res, r.unmarked_days()) + [notes.ORDER_SIZE] + [
+                          CUT_OFF.format(a, b) for a, b in r.panel.cut_off.items() if r.panel.ix.keys() & {b}],
                       "names": {c: r.name_of(c) for c in {t.code for t in res.trades}}, "trades": trades})
         if spec.get("health"):
             _health(con, spec, r, first, bench, zero, send)

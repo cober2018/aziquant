@@ -12,7 +12,7 @@ import numpy as np
 
 from . import rules
 from .engine import Bar
-from .market import _has, renamed
+from .market import _has, cut_off, renamed
 
 CORE = ("open", "close", "factor", "high_limit", "low_limit")  # 撮合要用的；别的字段脚本用到才读
 # 日线表里的估值列 → (脚本里的名字, 换算)。市值从万元换成亿元，股本从万股保持万股。
@@ -56,6 +56,7 @@ class Panel:
             self.listed = dict(con.execute("SELECT ts_code, min(trade_date) - min_by(listed_days, trade_date)::INTEGER FROM daily "
                                            "WHERE listed_days IS NOT NULL GROUP BY 1").fetchall())
         self.renamed = renamed(con)
+        self.cut_off = cut_off(con, self.renamed)
         for c in self.renamed:
             self.home.pop(c, None)
         self.called: dict[str, list[tuple[date, str]]] = {}  # 代码 → [(从哪天起, 叫什么)]，数据包里有改名记录才有

@@ -167,13 +167,23 @@ def _load_minute(con, code: str, start: date | None, end: T | None) -> Market:
 def renamed(con, only: str | None = None) -> dict[str, str]:
     """换过代码的公司：旧代码 → 新代码。only：只看这一只，快一些。
 
-    新代码下面有从头到尾的行情。旧的数据包里旧代码还有一份重复的，不能当成两只，也不是退市。
-    认法：旧代码最后一个有成交的日子，另一只的收盘价、成交量、成交额都和它一样，而且之后还有行情。
+    新代码下面有从头到尾的行情，所以换代码那天前后，持仓、成本和挂的单都不会断。
+    先看数据包里的换代码记录，没有才用 rules.RENAMED。旧的数据包里旧代码还有一份重复的行情，不能当成两只，也不是退市。
+    重复的认法：旧代码最后一个有成交的日子，另一只的收盘价、成交量、成交额都和它一样，而且之后还有行情。
     """
     if not _has(con, "daily"):
         return {}
-    have = lambda c: con.execute("SELECT 1 FROM daily WHERE ts_code = ? LIMIT 1", [c]).fetchone()
-    out = {a: b for a, b in rules.RENAMED.items() if only in (None, a) and have(b)}
+    told = dict(con.execute("SELECT old_code, new_code FROM code_change").fetchall()) if _has(con, "code_change") else rules.RENAMED
+    out = {a: b for a, b in told.items() if only in (None, a)}
+    for a, b in out.items():
+        seen = {a}
+        while b in told and b not in seen:  # 换过不止一次的，一直找到现在的代码
+            seen.add(b)
+            b = told[b]
+        out[a] = b
+    have = {r[0] for r in con.execute("SELECT DISTINCT ts_code FROM daily WHERE ts_code IN (SELECT unnest($1::VARCHAR[]))",
+                                      [list(out.values())]).fetchall()} if out else set()
+    out = {a: b for a, b in out.items() if b in have and a != b}
     if out and only or not {"vol", "amount"} <= {r[0] for r in con.execute("DESCRIBE daily").fetchall()}:
         return out
     if only:
@@ -186,6 +196,16 @@ def renamed(con, only: str | None = None) -> dict[str, str]:
         SELECT o.ts_code, n.ts_code FROM o JOIN daily n ON n.trade_date = o.trade_date AND n.close = o.close AND n.vol = o.vol
           AND n.amount = o.amount AND n.ts_code <> o.ts_code JOIN e ON e.ts_code = n.ts_code AND e.d > o.trade_date""",
         {"only": only}).fetchall())
+
+
+def cut_off(con, pairs: dict[str, str]) -> dict[str, str]:
+    """换过代码、但以前的行情还只在旧代码下面的（先导入旧包、换代码以后只补了新的几天）。接不起来，要重新导入。"""
+    first = dict(con.execute("SELECT ts_code, min(trade_date) FROM daily WHERE ts_code IN (SELECT unnest($1::VARCHAR[])) GROUP BY 1",
+                             [[*pairs, *pairs.values()]]).fetchall()) if pairs else {}
+    return {a: b for a, b in pairs.items() if a in first and first[a] < first[b]}
+
+
+CUT_OFF = "{0} 后来改成了 {1}，但换代码以前的行情还在旧代码下面，接不起来。请重新导入最新的 A股日线数据包"
 
 
 def load(con, code: str, end: T | None = None, period: str = "1d", start: date | None = None) -> Market:

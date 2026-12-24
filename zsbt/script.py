@@ -24,6 +24,7 @@ import pandas as pd
 
 from . import engine, lint, rules
 from .engine import EPS, Engine, Result
+from .market import CUT_OFF
 from .panel import VALUATION, WARMUP, Panel, PanelMarket
 
 FILE = "<script>"
@@ -472,6 +473,8 @@ class Runner(Engine):
             a, b = (".SH", ".SZ") if s[0] in "569" or s[:2] == "11" else (".SZ", ".SH")
             tries = [s + a, s + b, s + ".BJ"]
         for t in tries:
+            if t in self.panel.cut_off:
+                raise ScriptError(CUT_OFF.format(t, self.panel.cut_off[t]))
             if t in self.panel.renamed:
                 self.write("warn", f"{t} 后来改成了 {self.panel.renamed[t]}，这里按新代码算")
                 t = self.panel.renamed[t]

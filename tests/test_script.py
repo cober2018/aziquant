@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from zsbt import check, importer, lint, notes, rules, runner, sample, script
+from zsbt import check, importer, lint, market, notes, rules, runner, sample, script
 from zsbt.engine import Engine
 from zsbt.market import load
 from zsbt.metrics import round_trips
@@ -457,3 +457,68 @@ def test_real_name_of_the_day(con):
 def test_name_use_is_reminded():
     assert [i.warn for i in lint.check(one("x = [s for s in ['A'] if '银行' in get_current_data()[s].name]"))] == [True]
     assert lint.check(one("x = [s for s in ['A'] if 'ST' not in get_current_data()[s].name and '退' not in get_current_data()[s].name]")) == []
+
+
+# ---- 换代码记录 ----
+def with_old(con, only_after=None):
+    """DEMOA 在 2021-03-10 之后由 OLD 换来：旧包的样子，旧代码那份是重复的。"""
+    c = con.cursor()
+    less = f"WHERE NOT (ts_code = 'DEMOA' AND trade_date <= '{only_after}')" if only_after else ""
+    c.execute(f"CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily {less} UNION ALL "
+              "SELECT * REPLACE ('OLD' AS ts_code) FROM daily WHERE ts_code = 'DEMOA' AND trade_date <= '2021-03-10'")
+    c.execute("CREATE OR REPLACE TEMP TABLE code_change AS SELECT 'OLD' old_code, 'DEMOA' new_code, DATE '2021-03-11' change_date")
+    return c
+
+
+ACROSS = one("""p = context.portfolio.positions['%s']
+log.info(p.total_amount, p.closeable_amount, p.avg_cost)
+order_target('%s', {8: 1000, 9: 1500, 10: 2100, 11: 700, 12: 900}.get(context.current_dt.day, 1200))""")
+
+
+def test_holding_cost_and_orders_go_on_across_a_code_change(con):
+    c = with_old(con)
+    span = dict(start=date(2021, 3, 1), end=date(2021, 3, 31))
+    (ra, a), (rb, b) = go(c, ACROSS % ("OLD", "OLD"), **span), go(con, ACROSS % ("DEMOA", "DEMOA"), **span)
+    assert [row(t) for t in a.trades] == [row(t) for t in b.trades] and a.equity == b.equity
+    assert [x for x in ra.logs if x[1] == "info"] == [x for x in rb.logs if x[1] == "info"]
+    assert {date(2021, 3, d) for d in (10, 11, 12)} <= {t.t for t in a.trades if t.status == "filled"}  # 换代码前后每天都有买卖
+    assert ledger(c, a) == []
+    c.close()
+
+
+def test_overnight_order_goes_on_across_a_code_change(con):
+    """填空那套今天收盘下单、明天开盘成交：把换代码的日子放在每一次下单和成交之间，结果都要一样。"""
+    params = {"code": "DEMOA", "short": 5, "long": 20}
+    want = Engine(load(con, "DEMOA"), make("ma_cross")(params), start=A, end=B).run()
+    for t in [x.t for x in want.trades if x.status == "filled"][:6]:
+        c = con.cursor()
+        c.execute(f"CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily UNION ALL SELECT * REPLACE ('OLD' AS ts_code) FROM daily WHERE ts_code = 'DEMOA' AND trade_date < '{t}'")
+        c.execute(f"CREATE OR REPLACE TEMP TABLE code_change AS SELECT 'OLD' old_code, 'DEMOA' new_code, DATE '{t}' change_date")
+        new = market.renamed(c, "OLD")["OLD"]
+        got = Engine(load(c, new), make("ma_cross")({**params, "code": new}), start=A, end=B).run()
+        assert (got.trades, got.equity) == (want.trades, want.equity)
+        c.close()
+
+
+def test_history_left_under_the_old_code_is_told(con):
+    c = with_old(con, only_after="2021-03-10")
+    with pytest.raises(script.ScriptError, match="请重新导入"):
+        go(c, one("order('OLD', 100)"), end=date(2021, 3, 31))
+    c.close()
+
+
+def test_code_change_table_replaces_the_built_in_list(tmp_path, monkeypatch):
+    """北交所换成 920 开头的，包里只有新代码的行情和一份换代码记录；换过两次的也要认。"""
+    c = importer.connect(tmp_path / "n.duckdb")
+    assert not importer.import_zip(c, sample.stock_pack(tmp_path, codes=("920001.BJ", "600001.SH"))).error
+    pack = sample._write_pack(tmp_path, "示例_换代码", "v20261231", {"code_change": (
+        "old_code VARCHAR, new_code VARCHAR, change_date DATE",
+        [("430001.BJ", "830001.BJ", date(2021, 2, 1)), ("830001.BJ", "920001.BJ", date(2021, 3, 1)), ("870009.BJ", "920009.BJ", date(2021, 3, 1))])})
+    assert not importer.import_zip(c, pack).error
+    monkeypatch.setitem(rules.RENAMED, "OLD", "600001.SH")
+    assert market.renamed(c) == {"430001.BJ": "920001.BJ", "830001.BJ": "920001.BJ"}  # 有这份就不用程序里的；没有行情的不算
+    assert market.renamed(c, "430001.BJ") == {"430001.BJ": "920001.BJ"}
+    for code in ("830001.BJ", "830001", "430001"):
+        _, res = go(c, one(f"order_target('{code}', 150)"), start=date(2021, 2, 1), end=date(2021, 3, 31), cash=100_000)
+        assert [(t.code, t.qty) for t in res.trades if t.status == "filled"] == [("920001.BJ", 150)]
+    c.close()
