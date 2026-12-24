@@ -53,20 +53,21 @@ class MACross(Strategy):
             return
         now = _gap(sum(px[-s:]) / s, sum(px[-l:]) / l)
         prev = _gap(sum(px[-s - 1:-1]) / s, sum(px[-l - 1:-1]) / l)
+        u, hold = ctx.unit
         up = prev <= 0 and now > 0
         down = prev >= 0 and now < 0
         pos = ctx.position(self.code)
         expired = pos != 0 and cap > 0 and ctx.holding_bars(self.code) >= cap
         if self.params["direction"] == "short":
             if pos == 0 and down:
-                ctx.sell(self.code, f"{s} 日均线向下穿过 {l} 日均线，开空")
+                ctx.sell(self.code, f"{s} {u}均线向下穿过 {l} {u}均线，开空")
             elif pos < 0 and (up or expired):
-                ctx.buy(self.code, f"{s} 日均线向上穿过 {l} 日均线，平空" if up else f"已经拿满 {cap} 天，平空")
+                ctx.buy(self.code, f"{s} {u}均线向上穿过 {l} {u}均线，平空" if up else f"已经拿满 {cap} {hold}，平空")
         else:
             if pos == 0 and up:
-                ctx.buy(self.code, f"{s} 日均线向上穿过 {l} 日均线")
+                ctx.buy(self.code, f"{s} {u}均线向上穿过 {l} {u}均线")
             elif pos > 0 and (down or expired):
-                ctx.sell(self.code, f"{s} 日均线向下穿过 {l} 日均线" if down else f"已经拿满 {cap} 天")
+                ctx.sell(self.code, f"{s} {u}均线向下穿过 {l} {u}均线" if down else f"已经拿满 {cap} {hold}")
 
 
 class Grid(Strategy):

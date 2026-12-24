@@ -24,6 +24,9 @@ def notes(res: Result, market: Market) -> list[str]:
     first = cash_note(res, market)
     if first:
         out.append(first)
+    out += market.warnings
+    if market.period != "1d":
+        out.append("分钟线：信号在这一分钟收盘后发出，下一分钟开盘成交；下一分钟没有人成交时，单子作废")
     for code, spec in market.specs.items():
         if spec.kind == "stock":
             days = {day_of(t) for t, b in market.bars[code].items()

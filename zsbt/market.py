@@ -1,4 +1,4 @@
-"""从数据库读出一只标的的日线，变成引擎用的 Market。
+"""从数据库读出一只标的的日线或 1 分钟线，变成引擎用的 Market。
 
 认得的品种和表：
 - 股票：daily（不复权价、涨跌停价、复权因子），停牌看 suspend 表和当天有没有行情；
@@ -7,16 +7,23 @@
 - 股指期货主力连续：main_continuous_daily。涨跌停按昨结算 ±10%；换月按两份合约昨结算价的差
   往后累加成 offset，只用已经发生的换月；
 - 指数：index_daily，当成 1 份一手的练习标的，不判断涨跌停。
+
+1 分钟线（period="1m"）：
+- 股票读 minute_1m，期货主力连续读 main_continuous_1m；复权因子、涨跌停价、换月从日线表按天取；
+- 没有成交的那一分钟（成交量为 0）只用来算均线，不能成交；
+- 停牌日包里不出行，在那天 09:31 放一根空的，挂着的单子就按「停牌」作废，和日线一致。
 """
 from __future__ import annotations
 
-from datetime import date
+from bisect import bisect_right
+from datetime import date, datetime, time, timedelta
 
 from . import rules
-from .engine import Bar, Market
+from .engine import Bar, Market, T, day_of
 
 FUTURE_MULT = {"IF": 300.0, "IH": 300.0, "IC": 200.0, "IM": 200.0}
 CB_LIMIT_FROM = date(2022, 8, 1)
+MINUTE_WARMUP = timedelta(days=60)  # 给了开始日时，多读这么多天给均线预热
 
 
 def _has(con, table: str) -> bool:
@@ -29,7 +36,12 @@ def _has_code(con, table: str, code: str) -> bool:
                                                  [code]).fetchone())
 
 
-def kind_of(con, code: str) -> str:
+def kind_of(con, code: str, period: str = "1d") -> str:
+    if period == "1m":
+        for table, kind in (("minute_1m", "stock"), ("main_continuous_1m", "future")):
+            if _has_code(con, table, code):
+                return kind
+        raise KeyError(f"数据库里没有 {code} 的分钟线")
     for table, kind in (("daily", "stock"), ("fund_daily", "etf"), ("cb_daily", "cb"),
                         ("main_continuous_daily", "future"), ("index_daily", "index")):
         if _has_code(con, table, code):
@@ -50,8 +62,115 @@ def _round(x: float, tick: float) -> float:
     return round(round(x / tick) * tick, 6)
 
 
-def load(con, code: str, end: date | None = None) -> Market:
-    """读一只标的的全部历史（到 end 为止）。早于回测开始日的历史也读进来，给均线预热用。"""
+def _future_days(con, code: str, end: date | None = None) -> list[tuple]:
+    """主力连续每天一行：(日期, 开, 高, 低, 收, 换月累计价差, 涨停, 跌停, 成交量, 合约)。"""
+    cond, args = (" AND trade_date <= ?", [code, end]) if end else ("", [code])
+    rows = con.execute(f"""SELECT trade_date, open, high, low, close, settle, pre_settle, volume, mapped_symbol
+        FROM main_continuous_daily WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
+    out, offset, prev = [], 0.0, None
+    for d, o, h, l, c, st, pst, vol, sym in rows:
+        if prev is not None and sym != prev[1] and prev[0] is not None and pst is not None:
+            offset += prev[0] - pst  # 旧合约昨结算 − 新合约昨结算
+        up = dn = None
+        if pst:
+            up, dn = _round(pst * 1.1, 0.2), _round(pst * 0.9, 0.2)
+        out.append((d, o, h, l, c, offset, up, dn, vol, sym))
+        prev = (st, sym)
+    return out
+
+
+def _future_spec(con, code: str) -> rules.Spec:
+    mult = FUTURE_MULT.get(code, 0.0)
+    if _has(con, "fut_basic"):
+        r = con.execute("SELECT max(multiplier) FROM fut_basic WHERE fut_code = ? AND multiplier > 0",
+                        [code]).fetchone()
+        mult = r[0] or mult
+    if not mult:
+        raise KeyError(f"不知道 {code} 的合约乘数")
+    return rules.future(mult)
+
+
+def _stock_days(con, code: str) -> dict[date, tuple]:
+    """股票每天的（复权因子, 涨停, 跌停）。因子先看 adj_factor 表，没有再看日线表。"""
+    fac: dict[date, float] = {}
+    lim: dict[date, tuple] = {}
+    if _has_code(con, "daily", code):
+        has_adj = "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()]
+        for d, f, up, dn in con.execute(f"""SELECT trade_date, {"adj_factor" if has_adj else "NULL"}, up_limit, down_limit
+                FROM daily WHERE ts_code = ?""", [code]).fetchall():
+            lim[d] = (up, dn)
+            if f:
+                fac[d] = f
+    if _has_code(con, "adj_factor", code):
+        fac.update((d, f) for d, f in con.execute(
+            "SELECT trade_date, adj_factor FROM adj_factor WHERE ts_code = ?", [code]).fetchall() if f)
+    return {d: (fac.get(d), *lim.get(d, (None, None))) for d in fac.keys() | lim.keys()}
+
+
+def _load_minute(con, code: str, start: date | None, end: T | None) -> Market:
+    kind = kind_of(con, code, "1m")
+    table = "minute_1m" if kind == "stock" else "main_continuous_1m"
+    cond, args = "", [code]
+    if start:
+        cond += " AND bar_time >= ?"
+        args.append(datetime.combine(day_of(start) - MINUTE_WARMUP, time()))
+    if end:
+        cond += " AND bar_time <= ?"
+        args.append(end if isinstance(end, datetime) else datetime.combine(end, time.max))
+
+    # 每天不变的东西：(复权因子, 换月价差, 涨停, 跌停, 合约)；这天没有就沿用前一天的因子和价差
+    if kind == "stock":
+        spec = rules.STOCK
+        facts = {d: (f, 0.0, up, dn, None) for d, (f, up, dn) in _stock_days(con, code).items()}
+        lost = "没有复权因子，沿用前一天的；这些天如果除权，结果会不准"
+    else:
+        spec = _future_spec(con, code)
+        facts = {r[0]: (1.0, r[5], r[6], r[7], r[9]) for r in _future_days(con, code)} \
+            if _has(con, "main_continuous_daily") else {}
+        lost = "没有期货日线，不知道有没有换月；这些天如果换月，结果会不准"
+    known = sorted(d for d, f in facts.items() if f[0] is not None)
+
+    def fact(d: date) -> tuple:
+        f = facts.get(d)
+        if f is not None and f[0] is not None:
+            return f
+        missing.append(d)
+        up, dn = (f[2], f[3]) if f else (None, None)
+        if not known:
+            return 1.0, 0.0, up, dn, None
+        b = facts[known[max(0, bisect_right(known, d) - 1)]]
+        return b[0], b[1], up, dn, b[4]
+
+    bars: dict[datetime, Bar] = {}
+    missing: list[date] = []
+    cur, f = None, None
+    # 期货分钟价来自单精度数（3994.2 存成 3994.19995），取两位小数还原
+    nd = "round({0}, 2)" if kind == "future" else "{0}"
+    q = con.execute(f"""SELECT bar_time, {', '.join(nd.format(c) for c in ('open', 'high', 'low', 'close'))}, vol
+        FROM {table} WHERE ts_code = ?{cond} ORDER BY bar_time""", args)
+    while chunk := q.fetchmany(50_000):
+        for t, o, h, l, c, vol in chunk:
+            if t.date() != cur:
+                cur = t.date()
+                f = fact(cur)
+            bars[t] = Bar(o, h, l, c, factor=f[0], offset=f[1], up_limit=f[2], down_limit=f[3],
+                          no_trade=not vol, contract=f[4])
+    if not bars:
+        raise KeyError(f"{code} 在这段时间里没有分钟线")
+    days = sorted({t.date() for t in bars})
+    have = set(days)
+    empty = [datetime.combine(d, time(9, 31)) for d in _calendar(con, days[0], days[-1], days) if d not in have]
+    warn = [f"有 {len(missing)} 个交易日{lost}（{missing[0]} 到 {missing[-1]} 之间）"] if missing else []
+    return Market(list(bars) + empty, {code: bars}, {code: spec}, period="1m", warnings=warn)
+
+
+def load(con, code: str, end: T | None = None, period: str = "1d", start: date | None = None) -> Market:
+    """读一只标的的历史（到 end 为止）。早于回测开始日的历史也读进来，给均线预热用。
+
+    分钟线很大，给了 start 就只从 start 前 60 天读起；日线总是全读。
+    """
+    if period == "1m":
+        return _load_minute(con, code, start, end)
     kind = kind_of(con, code)
     cond = " AND trade_date <= ?" if end else ""
     args = [code] + ([end] if end else [])
@@ -89,26 +208,10 @@ def load(con, code: str, end: date | None = None) -> Market:
             bars[d] = Bar(o, h, l, c, up_limit=up, down_limit=dn, suspended=not vol)
         spec = rules.CB
     elif kind == "future":
-        rows = con.execute(f"""SELECT trade_date, open, high, low, close, settle, pre_settle, volume, mapped_symbol
-            FROM main_continuous_daily WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
-        offset, prev = 0.0, None
-        for d, o, h, l, c, st, pst, vol, sym in rows:
-            if prev is not None and sym != prev[1] and prev[0] is not None and pst is not None:
-                offset += prev[0] - pst  # 旧合约昨结算 − 新合约昨结算
-            up = dn = None
-            if pst:
-                up, dn = _round(pst * 1.1, 0.2), _round(pst * 0.9, 0.2)
+        for d, o, h, l, c, offset, up, dn, vol, sym in _future_days(con, code, end):
             bars[d] = Bar(o, h, l, c, offset=offset, up_limit=up, down_limit=dn,
                           suspended=not vol, contract=sym)
-            prev = (st, sym)
-        mult = FUTURE_MULT.get(code, 0.0)
-        if _has(con, "fut_basic"):
-            r = con.execute("SELECT max(multiplier) FROM fut_basic WHERE fut_code = ? AND multiplier > 0",
-                            [code]).fetchone()
-            mult = r[0] or mult
-        if not mult:
-            raise KeyError(f"不知道 {code} 的合约乘数")
-        spec = rules.future(mult)
+        spec = _future_spec(con, code)
     else:
         rows = con.execute(f"""SELECT trade_date, open, high, low, close FROM index_daily
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()

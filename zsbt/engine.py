@@ -5,7 +5,7 @@
 - 单子在下一根 K 线开盘按开盘价（加滑点）成交，成交不了就作废，不往后补；
 - 策略在 on_start 里下的单，在第一根 K 线开盘成交（用来做「一直拿着不动」）。
 
-成交规则：开盘价在涨停价买不进、在跌停价卖不出；停牌不成交；T+1 的品种当天买的当天不能卖；
+成交规则：开盘价在涨停价买不进、在跌停价卖不出；停牌不成交；分钟线里没有成交的那一分钟也不成交；T+1 的品种当天买的当天不能卖；
 股票、ETF、可转债全额现金买卖；期货按合约乘数和保证金，可以做空。
 除权：复权因子变了，持仓股数按因子比例调整，相当于分红再投资。
 期货开仓：没写数量时开 lots 手（默认 1 手），名义金额不超过当时的资金。
@@ -30,7 +30,7 @@ def day_of(t: T) -> date:
     return t.date() if isinstance(t, datetime) else t
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)  # 分钟线有几十万根，slots 省一半多内存
 class Bar:
     open: float
     high: float
@@ -41,6 +41,7 @@ class Bar:
     up_limit: float | None = None
     down_limit: float | None = None
     suspended: bool = False
+    no_trade: bool = False  # 分钟线里这一分钟没有成交，价格是照抄前一根的：能算均线，不能成交
     contract: str | None = None  # 期货主力连续当天对应的合约
 
 
@@ -53,6 +54,7 @@ class Market:
     specs: dict[str, Spec]
     names: dict[str, str] = field(default_factory=dict)
     period: str = "1d"
+    warnings: list[str] = field(default_factory=list)  # 读数据时发现的缺口，结果页要写明
 
     def __post_init__(self) -> None:
         self.times = sorted(self.times)
@@ -129,6 +131,11 @@ class Context:
     def __init__(self, engine: "Engine", t: T):
         self._e = engine
         self.now = t
+
+    @property
+    def unit(self) -> tuple[str, str]:
+        """一根 K 线怎么叫：（均线前面的字，拿多久的字）。"""
+        return ("日", "天") if self._e.market.period == "1d" else ("分钟", "分钟")
 
     @property
     def cash(self) -> float:
@@ -258,6 +265,9 @@ class Engine:
         b = self.market.tradable(o.code, t)
         if b is None:
             tr.note = "停牌，没成交"
+            return tr
+        if b.no_trade:
+            tr.price, tr.note = b.open, "这一分钟没有人成交，没买卖到"
             return tr
         if o.side == "buy" and b.up_limit is not None and b.open >= b.up_limit - EPS:
             tr.price, tr.note = b.open, "开盘在涨停价，买不进"

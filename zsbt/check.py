@@ -85,14 +85,54 @@ def _bars_sql(con, code, kind, table):
                  FROM index_daily WHERE ts_code = $code"""
     if kind != "future":
         src = f"SELECT *, NULL::VARCHAR sym FROM ({src})"
-    return src
+    return f"SELECT *, FALSE nt FROM ({src})"
 
 
-def _series(con, code, template, params):
-    table, kind = _kind(con, code)
-    src = _bars_sql(con, code, kind, table)
-    cal = ("SELECT trade_date d FROM trade_calendar" if _table(con, "trade_calendar")
-           else "SELECT DISTINCT d FROM b")
+def _minute_sql(con, kind):
+    """分钟版：价格来自分钟表，因子、涨跌停、换月价差按天从日线表接过来；缺的日子沿用前一天的因子和价差。"""
+    if kind == "future":
+        table, px = "main_continuous_1m", "round(m.{0}, 2)"
+        facts = (f"SELECT d, 1.0 f, g, up, dn, sym FROM ({_bars_sql(con, None, kind, None)})"
+                 if _table(con, "main_continuous_daily") else None)
+    else:
+        table, px = "minute_1m", "m.{0}"
+        parts = []
+        if _table(con, "daily"):
+            f = "adj_factor" if "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()] else "NULL"
+            parts.append(f"SELECT trade_date d, {f}::DOUBLE f1, NULL::DOUBLE f2, up_limit up, down_limit dn FROM daily WHERE ts_code = $code")
+        if _table(con, "adj_factor"):
+            parts.append("SELECT trade_date d, NULL::DOUBLE f1, adj_factor f2, NULL::DOUBLE up, NULL::DOUBLE dn FROM adj_factor WHERE ts_code = $code")
+        facts = ("SELECT d, coalesce(max(f2), max(f1)) f, 0.0 g, max(up) up, max(dn) dn, NULL::VARCHAR sym FROM ("
+                 + " UNION ALL ".join(parts) + ") GROUP BY d") if parts else None
+    facts = facts or "SELECT NULL::DATE d, NULL::DOUBLE f, NULL::DOUBLE g, NULL::DOUBLE up, NULL::DOUBLE dn, NULL::VARCHAR sym WHERE FALSE"
+    return f"""WITH facts AS ({facts}),
+        alldays AS (SELECT d FROM facts UNION SELECT bar_time::DATE FROM {table} WHERE ts_code = $code),
+        filled AS (SELECT d, up, dn,
+              coalesce(last_value(f IGNORE NULLS) OVER up_to, first_value(f IGNORE NULLS) OVER ever, 1.0) f,
+              coalesce(last_value(CASE WHEN f IS NOT NULL THEN g END IGNORE NULLS) OVER up_to,
+                       first_value(CASE WHEN f IS NOT NULL THEN g END IGNORE NULLS) OVER ever, 0.0) g, sym
+            FROM alldays LEFT JOIN facts USING (d)
+            WINDOW up_to AS (ORDER BY d ROWS UNBOUNDED PRECEDING),
+                   ever AS (ORDER BY d ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+        SELECT m.bar_time d, {px.format('open')} o, {px.format('close')} c, x.f, x.g, x.up, x.dn, FALSE stop, x.sym,
+               coalesce(m.vol, 0) = 0 nt
+        FROM {table} m JOIN filled x ON x.d = m.bar_time::DATE WHERE m.ts_code = $code"""
+
+
+def _series(con, code, template, params, period="1d", start=None, end=None):
+    if period == "1m":
+        kind = next(k for t, k in (("minute_1m", "stock"), ("main_continuous_1m", "future"))
+                    if _table(con, t) and con.execute(f"SELECT 1 FROM {t} WHERE ts_code = ? LIMIT 1", [code]).fetchone())
+        src = _minute_sql(con, kind)
+        cal = "SELECT d FROM b"
+        if _table(con, "trade_calendar"):  # 停牌日没有分钟行，在 09:31 补一根空的
+            cal += (" UNION ALL SELECT trade_date + INTERVAL '9 hours 31 minutes' FROM trade_calendar"
+                    " WHERE trade_date NOT IN (SELECT DISTINCT d::DATE FROM b)")
+    else:
+        table, kind = _kind(con, code)
+        src = _bars_sql(con, code, kind, table)
+        cal = ("SELECT trade_date d FROM trade_calendar" if _table(con, "trade_calendar")
+               else "SELECT DISTINCT d FROM b")
     s = int(params.get("short", 5)) if template == "ma_cross" else 1
     l = int(params.get("long", 20)) if template == "ma_cross" else 1
     w = max(s, l)
@@ -110,9 +150,11 @@ def _series(con, code, template, params):
     sig AS (SELECT d, adj, rn, g, lag(g) OVER (ORDER BY d) pg FROM gaps)
     SELECT cal.d, b.o, b.c, b.f, b.g, b.up, b.dn, coalesce(b.stop, TRUE) stop, b.sym, sig.adj,
            CASE WHEN sig.rn >= {w + 1} AND sig.pg <= 0 AND sig.g > 0 THEN 1
-                WHEN sig.rn >= {w + 1} AND sig.pg >= 0 AND sig.g < 0 THEN -1 ELSE 0 END xsig
-    FROM cal LEFT JOIN b USING (d) LEFT JOIN sig USING (d) ORDER BY cal.d"""
-    rows = con.execute(sql, {"code": code}).fetchall()
+                WHEN sig.rn >= {w + 1} AND sig.pg >= 0 AND sig.g < 0 THEN -1 ELSE 0 END xsig, coalesce(b.nt, FALSE)
+    FROM cal LEFT JOIN b USING (d) LEFT JOIN sig USING (d)
+    WHERE ($lo::DATE IS NULL OR cal.d::DATE >= $lo::DATE) AND ($hi::DATE IS NULL OR cal.d::DATE <= $hi::DATE)
+    ORDER BY cal.d"""
+    rows = con.execute(sql, {"code": code, "lo": start, "hi": end}).fetchall()
     if kind == "future":
         mult = FUT_MULT.get(code, 0.0)
         if _table(con, "fut_basic"):
@@ -130,12 +172,12 @@ def _fee(x, rate, mn, k):
 
 def verify(con, code: str, template: str, params: dict, cash: float | None = None,
            costs: tuple | None = None, scale: float = 1.0,
-           start: date | None = None, end: date | None = None, lots: int = 1) -> Checked:
-    kind, (lot, mult, margin, tplus, can_short, stamp, tick), rows = _series(con, code, template, params)
+           start: date | None = None, end: date | None = None, lots: int = 1,
+           period: str = "1d") -> Checked:
+    kind, (lot, mult, margin, tplus, can_short, stamp, tick), rows = _series(con, code, template, params, period, start, end)
     rate, mn, slip = costs or DEFAULT[kind]
     if cash is None:
         cash = 2_000_000.0 if kind == "future" else 1_000_000.0
-    rows = [r for r in rows if (start is None or r[0] >= start) and (end is None or r[0] <= end)]
     fills, rejects, equity = [], [], []
     qty = avg = 0.0
     opened_i = None
@@ -160,7 +202,8 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
         return cash_ + qty * (px - avg) * mult, abs(qty) * px * mult * margin
 
     cash_ = float(cash)
-    for i, (d, o, c, f, g, up, dn, stop, sym, adj, cross) in enumerate(rows):
+    for i, (d, o, c, f, g, up, dn, stop, sym, adj, cross, nt) in enumerate(rows):
+        day = d.date() if period == "1m" else d
         live = not stop and o is not None
         # 除权、换月
         if live and abs(qty) > EPS:
@@ -176,7 +219,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
         todo, pending = pending, []
         todo.sort(key=lambda x: not ((x[0] == "sell" and qty > EPS) or (x[0] == "buy" and qty < -EPS)))
         for side, val, want in todo:
-            if not live:
+            if not live or nt:
                 rejects.append((d, side)); continue
             if side == "buy" and up is not None and o >= up - EPS:
                 rejects.append((d, side)); continue
@@ -191,7 +234,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
             closing = (side == "sell" and qty > EPS) or (side == "buy" and qty < -EPS)
             if closing:
                 h = abs(qty)
-                sellable = h - bought[1] if side == "sell" and tplus == 1 and bought[0] == d else h
+                sellable = h - bought[1] if side == "sell" and tplus == 1 and bought[0] == day else h
                 w_ = h if want is None else min(want, h)
                 n = w_ if w_ >= h - EPS else math.floor(w_ / lot + EPS) * lot
                 n = min(n, sellable)
@@ -199,7 +242,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
                     rejects.append((d, side)); continue
                 amt = n * px * mult
                 fee = _fee(amt, rate, mn, scale)
-                tax = round(amt * ((0.001 if d < CUT else 0.0005) if stamp and side == "sell" else 0.0) * scale, 2)
+                tax = round(amt * ((0.001 if day < CUT else 0.0005) if stamp and side == "sell" else 0.0) * scale, 2)
                 sgn = 1 if qty > 0 else -1
                 cash_ += (amt if margin is None else sgn * n * (px - avg) * mult) - fee - tax
                 qty -= sgn * n
@@ -236,7 +279,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
                 opened_i = i
             qty = nq
             if sgn > 0:
-                bought = (d, (bought[1] if bought[0] == d else 0.0) + n)
+                bought = (day, (bought[1] if bought[0] == day else 0.0) + n)
             fac, off = f, g
             fills.append((d, side, n, px))
             if template == "grid":

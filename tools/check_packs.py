@@ -24,7 +24,7 @@ def manifest_rows(z: Path) -> dict[str, int]:
     for x in m.get("files", []):
         path = x.get("path") or x.get("file")
         if path.endswith(".parquet"):
-            t = x.get("dataset") or importer.table_name(path)
+            t = importer.table_name(x.get("dataset") or path)
             out[t] = out.get(t, 0) + int(x.get("rows") or 0)
     return out
 

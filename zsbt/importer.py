@@ -3,7 +3,7 @@
 约定：
 - 一个数据包是一个 zip，里面一个顶层文件夹，含 manifest.json 和 data/*.parquet。
   manifest 写包名、版本、每个文件的行数和 sha256。没有 manifest 的 zip 不导。
-- manifest 里写了 dataset 就用它当表名；没写就用文件名去掉结尾的日期、年月、代码，
+- 表名取 manifest 里的 dataset，没写就取文件名，都去掉结尾的日期、年月、代码，
   例如 daily_2025.parquet → daily，main_continuous_1m_IF.parquet → main_continuous_1m。
 - 数据原样入库，不改任何值。每张表多一列 _ver，记这一行来自哪个版本的包。
 - 不重复导：导过的文件按 sha256 记在 _imports 表，再见到就跳过；每张表按主键去重。
@@ -46,8 +46,12 @@ KEYS: dict[str, tuple[str, ...]] = {
     "main_continuous_1m": ("ts_code", "bar_time"),
     "fut_basic": ("ts_code",),
 }
+# 分钟表很大，可以只导部分年份和代码
+MINUTE_TABLES = {"minute_1m", "etf_minute_1m", "index_minute_1m", "main_continuous_1m"}
+BYTES_PER_ROW = 23  # 分钟表入库后每行约占多少，用来估算空间（实测 1.49 亿行 3.3 GB）
 TIME_COLS = ("bar_time", "trade_date", "cal_date", "end_date", "ann_date", "month")
-_SUFFIX = re.compile(r"_(\d{4,8}|[0-9A-Z]+(\.[A-Z]{2})?|cold|hot)$")
+_SUFFIX = re.compile(r"_(\d{4,8}(?:[上下]半年|[至-]\d{4,8})?|[0-9A-Z]+(\.[A-Z]{2})?|cold|hot)$")
+_FILE_DATE = re.compile(r"_((?:19|20)\d{2})(?:\d{2}){0,2}\.parquet$")
 _VER = re.compile(r"v?(\d{8})(?:_r(\d+))?")
 
 
@@ -74,6 +78,17 @@ class PackReport:
     tables: dict[str, TableReport] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)  # 跳过的文件和原因
     error: str = ""
+    partial: bool = False  # 只导了选中的年份或代码
+
+
+@dataclass
+class PackInfo:
+    """导入前给人看的：包里分钟线有哪些年份、哪些代码，选了以后大约占多少。"""
+
+    years: list[int]
+    codes: list[str]  # 空的表示不拆开就不知道
+    rows: int
+    bytes: int
 
 
 def table_name(filename: str) -> str:
@@ -129,11 +144,26 @@ def _time_col(cols: list[str]) -> str | None:
     return next((c for c in TIME_COLS if c in cols), None)
 
 
-def _load_file(con, table: str, path: Path, ver: str) -> tuple[int, int, int]:
+def _pick(con, path: Path, years: set[int] | None, codes: set[str] | None) -> tuple[str, list]:
+    """只要选中的年份和代码时的 WHERE 条件和参数。"""
+    cond, args = [], []
+    if years is not None:
+        cond.append("year(bar_time) IN (SELECT unnest(?))")
+        args.append(sorted(years))
+    if codes is not None:
+        cols = [r[0] for r in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [str(path)]).fetchall()]
+        cond.append(f"{'ts_code' if 'ts_code' in cols else 'index_code'} IN (SELECT unnest(?))")
+        args.append(sorted(codes))
+    return (" WHERE " + " AND ".join(cond) if cond else ""), args
+
+
+def _load_file(con, table: str, path: Path, ver: str, years: set[int] | None = None,
+               codes: set[str] | None = None) -> tuple[int, int, int]:
     """把一个 parquet 并进表里。返回（文件行数，新增行数，冲突行数）。"""
-    con.execute(f"CREATE OR REPLACE TEMP TABLE _new AS SELECT *, ? AS _ver FROM read_parquet(?)",
-                [ver, str(path)])
-    n_in = con.execute("SELECT count(*) FROM _new").fetchone()[0]
+    where, args = _pick(con, path, years, codes)
+    con.execute(f"CREATE OR REPLACE TEMP TABLE _new AS SELECT *, ? AS _ver FROM read_parquet(?){where}",
+                [ver, str(path), *args])
+    n_in = con.execute("SELECT count(*) FROM read_parquet(?)", [str(path)]).fetchone()[0]
     new_cols = _columns(con, "_new")
     if not _exists(con, table):
         con.execute(f"CREATE TABLE {_q(table)} AS SELECT * FROM _new LIMIT 0")
@@ -200,9 +230,47 @@ def _gaps(con, table: str, prev_last: date | None) -> list[str]:
     return [str(r[0]) for r in rows]
 
 
-def import_zip(con, zip_path: str | Path) -> PackReport:
+def inspect_zip(zip_path: str | Path, years: set[int] | None = None, codes: set[str] | None = None) -> PackInfo:
+    """不导入，只看分钟包里有什么、选中的部分大约多少行、占多少空间。
+
+    只读 manifest 和很小的 adj_factor 文件：每只股票有几天因子，就有几天分钟线（停牌日会略微高估）。
+    包里没有 adj_factor 时，按文件名里的年份算，分不出代码。
+    """
+    with zipfile.ZipFile(zip_path) as zf:
+        name = next(n for n in zf.namelist() if n.endswith("manifest.json") and n.count("/") <= 1)
+        root = name[: -len("manifest.json")]
+        files = json.loads(zf.read(name).decode("utf-8-sig")).get("files", [])
+        by_year: dict[int | None, int] = {}
+        adj = []
+        for f in files:
+            rel = f.get("path") or f.get("file")
+            if not rel.endswith(".parquet"):
+                continue
+            table = table_name(f.get("dataset") or rel)
+            if table in MINUTE_TABLES:
+                m = _FILE_DATE.search(rel)
+                y = int(m.group(1)) if m else None
+                by_year[y] = by_year.get(y, 0) + int(f.get("rows") or 0)
+            elif table == "adj_factor":
+                adj.append(root + rel)
+        total = sum(by_year.values())
+        if not adj or not total:
+            rows = sum(n for y, n in by_year.items() if years is None or y is None or y in years)
+            return PackInfo(sorted(y for y in by_year if y), [], rows, rows * BYTES_PER_ROW)
+        with tempfile.TemporaryDirectory(prefix="zsbt_") as tmp:
+            for i, n in enumerate(adj):
+                (Path(tmp) / f"{i}.parquet").write_bytes(zf.read(n))
+            days = duckdb.connect().execute(
+                "SELECT ts_code, year(trade_date), count(*) FROM read_parquet(?) GROUP BY ALL", [f"{tmp}/*.parquet"]).fetchall()
+    per_day = total / sum(n for _, _, n in days)
+    rows = round(per_day * sum(n for c, y, n in days if (years is None or y in years) and (codes is None or c in codes)))
+    return PackInfo(sorted({y for _, y, _ in days}), sorted({c for c, _, _ in days}), rows, rows * BYTES_PER_ROW)
+
+
+def import_zip(con, zip_path: str | Path, years: set[int] | None = None, codes: set[str] | None = None) -> PackReport:
+    """导入一个包。years、codes 只筛分钟表，别的表照常全导；没选的以后还能再导。"""
     zip_path = Path(zip_path)
-    rep = PackReport(file=zip_path.name)
+    rep = PackReport(file=zip_path.name, partial=years is not None or codes is not None)
     try:
         zf = zipfile.ZipFile(zip_path)
     except zipfile.BadZipFile:
@@ -233,6 +301,11 @@ def import_zip(con, zip_path: str | Path) -> PackReport:
                 if info is None:
                     rep.skipped.append(f"{rel}：manifest 里没有这个文件，不导")
                     continue
+                table = table_name(info.get("dataset") or rel)
+                pick = rep.partial and table in MINUTE_TABLES
+                fy = _FILE_DATE.search(rel)
+                if pick and years is not None and fy and int(fy.group(1)) not in years:
+                    continue  # 整个文件都不在选中的年份里，不用解开
                 out = tmp / Path(rel).name
                 with zf.open(name) as src, open(out, "wb") as dst:
                     shutil.copyfileobj(src, dst)
@@ -245,19 +318,19 @@ def import_zip(con, zip_path: str | Path) -> PackReport:
                     rep.skipped.append(f"{rel}：以前导过，跳过")
                     out.unlink()
                     continue
-                table = info.get("dataset") or table_name(rel)
                 prev_last = None
                 if _exists(con, table) and "trade_date" in [c for c, _ in _columns(con, _q(table))]:
                     prev_last = con.execute(f"SELECT max(trade_date) FROM {_q(table)}").fetchone()[0]
-                n_in, added, clash = _load_file(con, table, out, ver)
+                n_in, added, clash = _load_file(con, table, out, ver, *((years, codes) if pick else (None, None)))
                 if info.get("rows") is not None and int(info["rows"]) != n_in:
                     rep.skipped.append(f"{rel}：行数 {n_in} 和 manifest 写的 {info['rows']} 不一样")
                 t = rep.tables.setdefault(table, TableReport(table))
                 t.rows_added += added
                 t.conflicts += clash
                 t.gaps += [g for g in _gaps(con, table, prev_last) if g not in t.gaps]
-                con.execute("INSERT INTO _imports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                            [sha, rep.package, rep.version, rel, table, n_in, added, datetime.now()])
+                if not pick:  # 只导了一部分的文件不记，以后还能再导别的年份和代码
+                    con.execute("INSERT INTO _imports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                [sha, rep.package, rep.version, rel, table, n_in, added, datetime.now()])
                 out.unlink()
             for table, t in rep.tables.items():
                 _summary(con, table, t)

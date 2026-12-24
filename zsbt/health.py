@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from . import rules, strategies
-from .engine import Engine, Market
+from .engine import Engine, Market, day_of
 from .metrics import round_trips, summarize
 from .rules import Costs
 
@@ -118,7 +118,7 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
                       {"variants": [{"param": n, "value": v, "return": r} for n, v, r in variants]}))
 
     # 4 换一段时间，还行吗
-    days = [t for t, _ in res.equity]
+    days = sorted({day_of(t) for t, _ in res.equity})  # 分钟线也按交易日分
     if len(days) < MIN_DAYS_SPLIT:
         st, text, halves = FEW, f"这段时间只有 {len(days)} 个交易日，不到 2 年，不分两半看。", []
     else:

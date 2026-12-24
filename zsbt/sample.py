@@ -9,9 +9,10 @@ import csv
 import hashlib
 import json
 import random
+import struct
 import tempfile
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import duckdb
@@ -177,9 +178,8 @@ def cb_pack(out_dir: Path, version: str = "v20260101") -> Path:
                                                       "trade_calendar": (CAL_COLS, [(x,) for x in cal])})
 
 
-def future_pack(out_dir: Path, version: str = "v20260101") -> Path:
+def _future_rows(cal: list[date]) -> list[tuple]:
     """主力连续：每 60 个交易日换一次月，新合约比旧合约低 spread 点；连续价在换月日直接跳，不平移。"""
-    cal = calendar()
     rng = random.Random(17)
     spot = _walk(rng, len(cal), 4000.0, 0.013)
     rows, basis, sym = [], 0.0, "DEMOF0"
@@ -197,6 +197,12 @@ def future_pack(out_dir: Path, version: str = "v20260101") -> Path:
         rows.append(("DEMOF", d, _r(o, 1), _r(max(o, c) * 1.004, 1), _r(min(o, c) * 0.996, 1), _r(c, 1), pre_c,
                      pre_settle, _r(st, 1), 50000.0, 1e6, 1e5, "DEMOF", "main", sym, "demo"))
         pre_c, pre_s = _r(c, 1), _r(st, 1)
+    return rows
+
+
+def future_pack(out_dir: Path, version: str = "v20260101") -> Path:
+    cal = calendar()
+    rows = _future_rows(cal)
     cols = ("ts_code VARCHAR, trade_date DATE, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, pre_close DOUBLE, "
             "pre_settle DOUBLE, settle DOUBLE, volume DOUBLE, turnover DOUBLE, open_interest DOUBLE, fut_code VARCHAR, "
             "series_type VARCHAR, mapped_symbol VARCHAR, source_provider VARCHAR")
@@ -205,6 +211,68 @@ def future_pack(out_dir: Path, version: str = "v20260101") -> Path:
     return _write_pack(out_dir, "示例_股指期货主力连续日线", version,
                        {"main_continuous_daily": (cols, rows), "fut_basic": (bcols, basic),
                         "trade_calendar": (CAL_COLS, [(x,) for x in cal])})
+
+
+MINUTE_COLS = ("ts_code VARCHAR, bar_time TIMESTAMP, {day}open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, "
+               "vol DOUBLE, amount DOUBLE, filled UTINYINT")
+
+
+def _minute_day(rng: random.Random, d: date, o: float, c: float, dn: float, up: float, clock: list[time], nd: int):
+    """一天的分钟线：从日线开盘走到日线收盘，不超出涨跌停；约 3% 的分钟没有成交，价格照抄前一根。"""
+    out, p, n = [], o, len(clock)
+    for i, t in enumerate(clock):
+        op = o if i == 0 else p
+        if 0 < i < n - 1 and rng.random() < 0.03:
+            out.append((datetime.combine(d, t), p, p, p, p, 0.0, 0.0, 1))
+            continue
+        target = c if i == n - 1 else p + (c - p) / (n - i) + rng.gauss(0, 0.0008) * p
+        cl = _r(min(max(target, dn), up), nd)
+        v = float(rng.randint(1, 500) * 100)
+        out.append((datetime.combine(d, t), op, max(op, cl), min(op, cl), cl, v, v * cl, 0))
+        p = cl
+    return out
+
+
+def _clock(spans: list[tuple[int, int]]) -> list[time]:
+    return [time(m // 60, m % 60) for a, b in spans for m in range(a, b + 1)]
+
+
+STOCK_CLOCK = _clock([(571, 690), (781, 897), (900, 900)])  # 每天 238 根，和数据包一致
+FUTURE_CLOCK = _clock([(571, 690), (781, 900)])  # 每天 240 根
+
+
+def stock_minute_pack(out_dir: Path, codes=("DEMOA", "DEMOB"), version: str = "v20260101") -> Path:
+    """和 stock_pack 同一批股票的 1 分钟线，跨 2021、2022 两年，里面有除权日、开盘涨跌停和连续停牌。"""
+    cal = calendar()
+    keep = set(cal[195:315])
+    tables: dict = {}
+    for k, code in enumerate(codes):
+        rng = random.Random(31 + k)
+        daily, adj, _ = _stock_rows(code, 11 + k, cal, 10.0 + 5 * k)
+        for r in (r for r in daily if r[1] in keep):
+            rows = tables.setdefault(f"minute_1m_{r[1]:%Y%m}", (MINUTE_COLS.format(day=""), []))[1]
+            rows.extend((code, *m) for m in _minute_day(rng, r[1], r[2], r[5], r[12], r[11], STOCK_CLOCK, 2))
+        tables.setdefault("adj_factor_2021至2022", (ADJ_COLS, []))[1].extend(r for r in adj if r[1] in keep)
+    return _write_pack(out_dir, "示例_A股1分钟", version, tables)
+
+
+def future_minute_pack(out_dir: Path, version: str = "v20260101") -> Path:
+    """和 future_pack 同一条主力连续的 1 分钟线，中间换两次月。价格故意存成单精度，和真实包一样。"""
+    cal = calendar()
+    rng = random.Random(41)
+    rows = []
+    for r in _future_rows(cal)[50:130]:
+        d, pre = r[1], r[7]
+        for t, o, h, l, c, v, a, f in _minute_day(rng, d, r[2], r[5], _r(pre * 0.9, 1), _r(pre * 1.1, 1), FUTURE_CLOCK, 1):
+            o, h, l, c = struct.unpack("4f", struct.pack("4f", o, h, l, c))
+            rows.append(("DEMOF", t, d, o, h, l, c, v, a, f))
+    return _write_pack(out_dir, "示例_股指期货主力连续1分钟", version,
+                       {"main_continuous_1m": (MINUTE_COLS.format(day="trade_date DATE, "), rows)})
+
+
+def minute_packs(out_dir: str | Path) -> list[Path]:
+    out_dir = Path(out_dir)
+    return [stock_minute_pack(out_dir), future_minute_pack(out_dir)]
 
 
 def all_packs(out_dir: str | Path) -> list[Path]:
