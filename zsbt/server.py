@@ -67,6 +67,10 @@ SPEC_KEYS = {"template", "params", "code", "sample", "cash", "start", "end", "lo
 REJECTED = {"开盘在涨停价，买不进": "limitup", "开盘在跌停价，卖不出": "limitdown", "停牌，当天作废": "suspend"}
 
 
+def why_not(note: str) -> str:
+    return "poor" if note.startswith("钱不够") else REJECTED.get(note, "other")
+
+
 class Fail(Exception):
     """给人看的错误。message 里不能有 Key。"""
 
@@ -175,7 +179,7 @@ def run_spec(m: market.Market, s: dict) -> dict:
         b = m.tradable(code, t.t)
         row = {"i": at[t.t], "sig": at.get(t.signal_t), "side": t.side, "status": t.status, "action": t.action,
                "reason": t.reason, "note": t.note, "price": t.price, "open": b.open if b else None, "qty": t.qty,
-               "amount": t.amount, "fee": t.commission + t.stamp, "why_not": REJECTED.get(t.note, "other"), "pnl": None}
+               "amount": t.amount, "fee": t.commission + t.stamp, "why_not": why_not(t.note), "pnl": None}
         if t.status == "filled":
             slip += abs(t.price - b.open) * t.qty * spec.multiplier
             done = [r for r in trips if r.closed == t.t]

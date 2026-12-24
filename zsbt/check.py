@@ -25,6 +25,22 @@ KIND = {
     "cb": (10, 1.0, None, 0, False, False, 0.001),
     "index": (1, 1.0, None, 1, False, False, 0.01),
 }
+
+
+def _least(kind, code):
+    """股票一次至少买卖多少股、超过以后每次加几股（交易规则：上交所 3.3.8 和 6.7、深交所 3.3.8、北交所 3.3.8）。"""
+    if kind == "stock" and code[-3:] == ".BJ":
+        return 100, 1
+    if kind == "stock" and code[-3:] == ".SH" and code[:3] in ("688", "689"):
+        return 200, 1
+    return (KIND[kind][0],) * 2 if kind in KIND else (1, 1)
+
+
+def _whole(x, least, more):
+    k = math.floor(x + EPS)
+    return 0 if k < least else k - (k - least) % more
+
+
 FUT_MULT = {"IF": 300.0, "IH": 300.0, "IC": 200.0, "IM": 200.0}
 FUT_MARGIN, FUT_TICK = 0.12, 0.2
 DEFAULT = {"stock": (0.00025, 5.0, 0.001), "etf": (0.00025, 5.0, 0.001), "cb": (0.0001, 1.0, 0.001),
@@ -175,6 +191,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
            start: date | None = None, end: date | None = None, lots: int = 1,
            period: str = "1d") -> Checked:
     kind, (lot, mult, margin, tplus, can_short, stamp, tick), rows = _series(con, code, template, params, period, start, end)
+    lot, more = _least(kind, code)
     rate, mn, slip = costs or DEFAULT[kind]
     if cash is None:
         cash = 2_000_000.0 if kind == "future" else 1_000_000.0
@@ -237,7 +254,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
                 h = abs(qty)
                 sellable = h - bought[1] if side == "sell" and tplus == 1 and bought[0] == day else h
                 w_ = h if want is None else min(want, h)
-                n = w_ if w_ >= h - EPS else math.floor(w_ / lot + EPS) * lot
+                n = w_ if w_ >= h - EPS else _whole(w_, lot, more)
                 n = min(n, sellable)
                 if n <= EPS:
                     rejects.append((d, side)); continue
@@ -258,7 +275,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
             eq, used = value(o)
             unit = px * mult * lot
             budget = (cash_ if val is None else min(val, cash_)) if margin is None else (eq if val is None else val)
-            n = math.floor(budget / unit + EPS) * lot
+            n = _whole(budget / unit * lot, lot, more)
             if margin is not None and val is None:
                 n = min(n, lots)  # 期货没写金额时最多开 lots 手
 
@@ -268,7 +285,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
                 return amt + fee <= cash_ + EPS if margin is None else used + amt * margin + fee <= eq + EPS
 
             while n > 0 and not fits(n):
-                n -= lot
+                n = _whole(n - more, lot, more)
             if n <= 0:
                 rejects.append((d, side)); continue
             amt = n * px * mult
@@ -404,7 +421,8 @@ def check_ledger(con, trades, equity, cash: float, costs: dict | None = None) ->
                 money += n * px
                 qty.pop(code, None)
                 continue
-            lot, *_, tplus, _, stamp, _ = KIND[kind[code]]
+            _, *_, tplus, _, stamp, _ = KIND[kind[code]]
+            lot, more = _least(kind[code], code)
             rb, rs, mn, slip, slip_abs, fixed = costs[kind[code]]
             shut = b is None or (b[3] is not None and side == "buy" and b[0] >= b[3] - EPS) \
                 or (b[4] is not None and side == "sell" and b[0] <= b[4] + EPS)
@@ -431,10 +449,12 @@ def check_ledger(con, trades, equity, cash: float, costs: dict | None = None) ->
             if abs(round(amt * rate, 2) - tax) > 0.0101:
                 bad.append(f"{at} 印花税不对")
             if sign > 0:
-                if abs(n / lot - round(n / lot)) > 1e-6:
-                    bad.append(f"{at} 买入不是整手")
+                if n != _whole(n, lot, more) or n <= 0:
+                    bad.append(f"{at} 买入数量不合规定")
                 fresh[code] = fresh.get(code, 0.0) + n
                 fac[code] = b[2]
+            elif n < qty.get(code, 0.0) - fresh.get(code, 0.0) - 1e-6 and n != _whole(n, lot, more):
+                bad.append(f"{at} 卖出数量不合规定")
             elif n > qty.get(code, 0.0) - (fresh.get(code, 0.0) if tplus else 0.0) + 1e-6:
                 bad.append(f"{at} 卖出的比能卖的多")
             qty[code] = qty.get(code, 0.0) + sign * n

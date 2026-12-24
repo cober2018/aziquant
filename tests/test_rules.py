@@ -157,3 +157,42 @@ def test_sell_quantity_follows_ex_dividend():
     bars = {D[0]: flat(), D[1]: flat(), D[2]: flat(5.0, factor=2.0), D[3]: flat(5.0, factor=2.0)}
     res = Engine(mk(bars), Script("X", {0: [("buy", {"qty": 1000})], 1: [("sell", {"qty": 500})]}), costs=NOSLIP).run()
     assert [(t.side, t.qty) for t in fills(res)] == [("buy", 1000), ("sell", 1000)]
+
+
+# 申报数量：上交所交易规则 3.3.8、6.7，深交所 3.3.8，北交所 3.3.8
+@pytest.mark.parametrize("code,want,got", [
+    ("600001.SH", 99, 0), ("600001.SH", 100, 100), ("600001.SH", 299, 200), ("300001.SZ", 299, 200),
+    ("688001.SH", 199, 0), ("688001.SH", 200, 200), ("688001.SH", 201, 201), ("689009.SH", 100, 0),
+    ("920001.BJ", 99, 0), ("920001.BJ", 100, 100), ("920001.BJ", 101, 101)])
+def test_order_size_by_board(code, want, got):
+    spec = rules.stock(code)
+    res = Engine(mk({D[0]: flat(), D[1]: flat()}, spec), Script("X", {0: [("buy", {"qty": want})]}), costs=NOSLIP).run()
+    assert sum(t.qty for t in fills(res)) == got
+
+
+def test_star_needs_money_for_200_shares():
+    bars = {D[0]: flat(), D[1]: flat()}
+    res = Engine(mk(bars, rules.stock("688001.SH")), Script("X", {0: [("buy", {})]}), cash=1500, costs=NOSLIP).run()
+    assert not fills(res) and rejects(res) == ["钱不够：科创板一次至少买 200 股，约需 2,005 元"]
+    res = Engine(mk(bars, rules.stock("688001.SH")), Script("X", {0: [("buy", {})]}), cash=2345, costs=NOSLIP).run()
+    assert fills(res)[0].qty == 234
+    res = Engine(mk(bars), Script("X", {0: [("buy", {})]}), cash=1500, costs=NOSLIP).run()
+    assert fills(res)[0].qty == 100
+
+
+@pytest.mark.parametrize("code,held,want,got", [
+    ("600001.SH", 300, 150, 100), ("600001.SH", 300, 50, 0), ("688001.SH", 500, 250, 250), ("688001.SH", 500, 150, 0),
+    ("688001.SH", 350, 350, 350), ("920001.BJ", 500, 150, 150), ("920001.BJ", 500, 50, 0)])
+def test_partial_sell_by_board(code, held, want, got):
+    bars = {d: flat() for d in D[:4]}
+    res = Engine(mk(bars, rules.stock(code)), Script("X", {0: [("buy", {"qty": held})], 1: [("sell", {"qty": want})]}), costs=NOSLIP).run()
+    assert sum(t.qty for t in fills(res) if t.side == "sell") == got
+
+
+@pytest.mark.parametrize("code,first", [("600001.SH", 200), ("688001.SH", 250), ("920001.BJ", 150)])
+def test_odd_lot_is_sold_at_once(code, first):
+    """买进后 1 股变 1.05 股，再卖掉一部分，剩下的零股一次卖完。"""
+    bars = {D[0]: flat(), D[1]: flat(), D[2]: flat(factor=1.05), D[3]: flat(factor=1.05), D[4]: flat(factor=1.05)}
+    res = Engine(mk(bars, rules.stock(code)), Script("X", {0: [("buy", {"qty": first + 100})], 1: [("sell", {"qty": first / 1.05})], 2: [("sell", {})]}), costs=NOSLIP).run()
+    a, b = [t.qty for t in fills(res) if t.side == "sell"]
+    assert a == first and b == pytest.approx((first + 100) * 1.05 - first) and b < 200

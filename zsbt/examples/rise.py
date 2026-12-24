@@ -20,6 +20,7 @@ def pick(context):
     info = info[info['start_date'] <= yesterday - timedelta(days=NEW_DAYS)]
     now = get_current_data()
     codes = [s for s in info.index if not now[s].paused and not now[s].is_st]
+    codes = [s for s in codes if not now[s].is_delisting]      # 正在退市的不要
     close = history(DAYS + 1, '1d', 'close', codes)
     if len(close) < DAYS + 1:
         return None      # 数据还不够长，这个月先不动

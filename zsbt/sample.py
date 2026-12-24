@@ -114,7 +114,9 @@ CAL_COLS = "trade_date DATE"
 
 
 def stock_pack(out_dir: Path, codes=("DEMOA", "DEMOB"), version: str = "v20260101",
-               days: list[date] | None = None, package: str = "示例_A股日线") -> Path:
+               days: list[date] | None = None, package: str = "示例_A股日线",
+               delisting: dict[str, date] | None = None) -> Path:
+    """delisting：{代码: 从哪天起进入退市整理期}。给了就多一列 is_delisting，和 2026-12 月底以后的真实包一样放在最后。"""
     cal_all = calendar(START, max(END, max(days))) if days else calendar()
     days = days or cal_all
     tables: dict = {}
@@ -122,7 +124,9 @@ def stock_pack(out_dir: Path, codes=("DEMOA", "DEMOB"), version: str = "v2026010
         d, a, s = _stock_rows(code, 11 + k, cal_all, 10.0 + 5 * k)
         keep = set(days)
         for y in sorted({x.year for x in days}):
-            tables.setdefault(f"daily_{y}", (DAILY_COLS, []))[1].extend(r for r in d if r[1].year == y and r[1] in keep)
+            mark = (lambda r: (*r, int(r[1] >= delisting.get(code, date.max)))) if delisting is not None else (lambda r: r)
+            cols = DAILY_COLS + (", is_delisting INTEGER" if delisting is not None else "")
+            tables.setdefault(f"daily_{y}", (cols, []))[1].extend(mark(r) for r in d if r[1].year == y and r[1] in keep)
             tables.setdefault(f"adj_factor_{y}", (ADJ_COLS, []))[1].extend(r for r in a if r[1].year == y and r[1] in keep)
         tables.setdefault("suspend", (SUSP_COLS, []))[1].extend(r for r in s if r[1] in keep)
     tables["trade_calendar"] = (CAL_COLS, [(x,) for x in cal_all])

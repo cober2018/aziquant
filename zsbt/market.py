@@ -120,7 +120,7 @@ def _load_minute(con, code: str, start: date | None, end: T | None) -> Market:
 
     # 每天不变的东西：(复权因子, 换月价差, 涨停, 跌停, 合约)；这天没有就沿用前一天的因子和价差
     if kind == "stock":
-        spec = rules.STOCK
+        spec = rules.stock(code)
         facts = {d: (f, 0.0, up, dn, None) for d, (f, up, dn) in _stock_days(con, code).items()}
         lost = "没有复权因子，沿用前一天的；这些天如果除权，结果会不准"
     else:
@@ -188,7 +188,7 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
         for d, o, h, l, c, f, up, dn, vol in rows:
             bars[d] = Bar(o, h, l, c, factor=f or 1.0, up_limit=up, down_limit=dn,
                           suspended=(d in full_stop) or not vol)
-        spec = rules.STOCK
+        spec = rules.stock(code)
     elif kind == "etf":
         fac = "coalesce(a.adj_factor, 1.0)" if _has(con, "adj_factor") else "1.0"
         join = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _has(con, "adj_factor") else ""

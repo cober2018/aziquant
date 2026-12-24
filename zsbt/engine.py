@@ -299,10 +299,10 @@ class Engine:
         if o.side == "sell" and spec.t_plus == 1 and p.bought_day == day_of(t):
             sellable = held - p.bought_qty
         want = held if o.qty is None else min(o.qty, held)
-        n = want if want >= held - EPS else math.floor(want / spec.lot + EPS) * spec.lot
+        n = want if want >= held - EPS else spec.fit(want)
         n = min(n, sellable)
         if n <= EPS:
-            tr.note = "T+1，当天买的不能卖" if sellable <= EPS else "不足一手"
+            tr.note = "T+1，当天买的不能卖" if sellable <= EPS else f"{spec.board}一次至少卖 {spec.lot} 股" if spec.board else "不足一手"
             return tr
         amt = n * px * spec.multiplier
         tr.commission = rules.commission(c, amt)
@@ -326,9 +326,9 @@ class Engine:
             budget = self.cash if o.value is None else min(o.value, self.cash)
         else:
             budget = eq if o.value is None else o.value
-        n = math.floor(budget / unit + EPS) * spec.lot
+        n = spec.fit(budget / unit * spec.lot + EPS)
         if o.qty is not None:
-            n = min(n, math.floor(o.qty / spec.lot + EPS) * spec.lot)
+            n = min(n, spec.fit(o.qty))
         elif o.value is None and spec.margin is not None:
             n = min(n, self.lots)
 
@@ -340,9 +340,11 @@ class Engine:
             return used + amt * spec.margin + fee <= eq + EPS
 
         while n > 0 and not ok(n):
-            n -= spec.lot
+            n = spec.fit(n - (spec.step or spec.lot))
         if n <= 0:
             tr.note = "钱不够开一手" if spec.margin is not None else "钱不够买一手"
+            if spec.board:
+                tr.note = f"钱不够：{spec.board}一次至少买 {spec.lot} 股，约需 {math.ceil(unit + rules.commission(c, unit)):,} 元"
             if budget > EPS:
                 tr.need_cash = self.cash0 * (unit + rules.commission(c, unit)) / budget
             return tr

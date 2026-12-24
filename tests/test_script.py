@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from zsbt import check, importer, lint, runner, sample, script
+from zsbt import check, importer, lint, notes, runner, sample, script
 from zsbt.engine import Engine
 from zsbt.market import load
 from zsbt.metrics import round_trips
@@ -291,6 +291,52 @@ def test_fetching_one_by_one_is_only_a_reminder():
     assert lint.check(slow % "['DEMOA', 'DEMOB']") == []
 
 
+PICKS = one("""now = get_current_data()
+log.info([s for s in get_all_securities().index if not now[s].is_delisting])""")
+
+
+def test_delisting_period_can_be_filtered_and_missing_mark_is_told(tmp_path):
+    c = importer.connect(tmp_path / "d.duckdb")
+    codes = ("DEMOA", "DEMOB")
+    assert not importer.import_zip(c, sample.stock_pack(tmp_path, codes=codes)).error  # 旧包：没有这一列
+    r, res = go(c, PICKS, end=date(2021, 3, 31))
+    assert r.logs[-1][2] == "['DEMOA', 'DEMOB']" and r.unmarked_days() == len(res.equity)
+    assert any("没有退市整理期标记" in x for x in notes.script_notes(res, r.unmarked_days()))
+    new = tmp_path / "new"
+    new.mkdir()
+    pack = sample.stock_pack(new, codes=codes, version="v20260201", delisting={"DEMOB": date(2021, 3, 10)})
+    assert not importer.import_zip(c, pack).error  # 新包盖上去，旧行也要有标记
+    r, res = go(c, PICKS, end=date(2021, 3, 31))
+    assert r.unmarked_days() == 0 and notes.script_notes(res, 0) == []
+    assert {d: t for d, _, t in r.logs}[date(2021, 3, 9)] == "['DEMOA', 'DEMOB']"
+    assert {d: t for d, _, t in r.logs}[date(2021, 3, 10)] == "['DEMOA']"
+    c.close()
+
+
+def test_script_never_sees_a_future_delisting_date(con):
+    """退市日期是事后才知道的，只能用来算账：改掉它，退市以前脚本看到的东西和买卖都不能变。"""
+    src = one("info = get_all_securities()\nx = get_security_info('DEMOA')\nlog.info(info.to_csv(), x.end_date, x.display_name)\norder_target('DEMOA', 100 if context.current_dt.day % 2 else 0)")
+    seen = []
+    for gone, name in (("NULL", "示例"), ("DATE '2021-03-17'", "示例退")):
+        c = con.cursor()
+        c.execute(f"CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT ts_code, '{name}' AS name, DATE '2010-01-04' list_date, "
+                  f"CASE WHEN ts_code = 'DEMOA' THEN {gone} END delist_date FROM (SELECT DISTINCT ts_code FROM daily)")
+        r, res = go(c, src, end=date(2021, 3, 16))
+        seen.append((r.logs, [row(t) for t in res.trades]))
+        c.close()
+    assert seen[0] == seen[1] and len(seen[0][1]) > 10
+
+
+def test_long_suspension_is_not_taken_as_delisting(con):
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily WHERE ts_code <> 'DEMOA' OR trade_date <= '2025-03-10'")
+    c.execute("CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT 'DEMOB' ts_code, '示例' AS name, DATE '2010-01-04' list_date, NULL::DATE delist_date")
+    src = one("if context.current_dt.date().isoformat() == '2025-03-03':\n    order('DEMOA', 1000)")
+    r, res = go(c, src, start=date(2025, 1, 2))
+    assert "DEMOA" in r.pos and not [t for t in res.trades if t.status == "delisted"]
+    c.close()
+
+
 def test_delisted_holding_becomes_cash_at_last_close(con):
     c = con.cursor()
     c.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily WHERE ts_code <> 'DEMOA' OR trade_date <= '2021-03-10'")
@@ -303,3 +349,34 @@ def test_delisted_holding_becomes_cash_at_last_close(con):
     assert not r.pos and res.equity[-1][1] == pytest.approx(200_000 - buy.amount - buy.commission + 1000 * close)
     assert ledger(c, res) == [] and round_trips(res, r.market)[0].closed == date(2021, 3, 11)
     c.close()
+
+
+# ---- 各板块的申报数量，用独立核对程序再查一遍 ----
+@pytest.fixture(scope="module")
+def boards(tmp_path_factory):
+    d = tmp_path_factory.mktemp("boards")
+    c = importer.connect(d / "b.duckdb")
+    assert not importer.import_zip(c, sample.stock_pack(d, codes=("600001.SH", "688001.SH", "920001.BJ", "300001.SZ"))).error
+    yield c
+    c.close()
+
+
+@pytest.mark.parametrize("code", ["600001.SH", "688001.SH", "920001.BJ", "300001.SZ"])
+@pytest.mark.parametrize("tpl,params,cash", [("ma_cross", {"short": 5, "long": 20}, 20_000), ("grid", {"step": 2, "units": 5}, 60_000)])
+def test_boards_agree_with_checker_and_script(boards, code, tpl, params, cash):
+    params = {"code": code, **params}
+    old = Engine(load(boards, code), make(tpl)(params), cash=cash, start=A, end=B).run()
+    assert check.compare(old, check.verify(boards, code, tpl, params, cash=cash, start=A, end=B)) == []
+    _, new = go(boards, to_code(tpl, params), cash=cash)
+    assert ledger(boards, new) == []
+    pick = lambda r: [(t.t, t.side, t.status, round(t.qty, 6), t.note) for t in r.trades if t.status in ("filled", "rejected")]
+    assert pick(new) == pick(old)
+
+
+def test_checker_rejects_100_star_shares(boards):
+    _, res = go(boards, one("order_target_value('688001.SH', 5000 if context.current_dt.day % 2 else 0)"))
+    rows = [row(t) for t in res.trades]
+    k = next(i for i, t in enumerate(rows) if t[2:4] == ("buy", "filled"))
+    wrong = rows[:k] + [rows[k][:4] + (100,) + rows[k][5:]] + rows[k + 1:]
+    assert ledger(boards, res) == []
+    assert any("买入数量不合规定" in x for x in check.check_ledger(boards, wrong, res.equity, res.cash0))

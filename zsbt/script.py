@@ -262,13 +262,20 @@ class _Now:
     def low_limit(self):
         return self._today("low_limit")
 
+    def _flag(self, name):
+        p = self._r.panel
+        v, j = p.field(name), p.ix[self._c]
+        i = p.at[self._r.i, j]
+        return bool(i >= 0 and v[i, j] > 0)
+
     @property
     def is_st(self):
-        p = self._r.panel
-        st = p.field("is_st")
-        j = p.ix[self._c]
-        i = p.at[self._r.i, j]
-        return bool(i >= 0 and st[i, j] > 0)
+        return self._flag("is_st")
+
+    @property
+    def is_delisting(self):
+        """在不在退市整理期。看的是当天的名称带不带「退」，不是事后才知道的退市日期。"""
+        return self._flag("is_delisting")
 
     @property
     def name(self):
@@ -420,7 +427,7 @@ class Runner(Engine):
 
     def __init__(self, con, src: str, start: date, end: date, cash: float = 1_000_000.0,
                  costs: dict[str, rules.Costs] | None = None, panel: Panel | None = None,
-                 params: dict | None = None, scale: float = 1.0,
+                 params: dict | None = None, scale: float = 1.0, delist_zero: bool = False,
                  on_step: Callable[[int, int, date], bool | None] | None = None,
                  on_log: Callable[[date, str, str], None] | None = None):
         issues = lint.check(src)
@@ -428,10 +435,10 @@ class Runner(Engine):
         if stop:
             raise ScriptError(stop[0].text, stop[0].line)
         texts, biggest = lint.literals(src)
-        self.panel = panel or Panel(con, start, end, max(WARMUP, int(biggest * 1.6) + 30))
+        self.panel = panel or Panel(con, start, end, max(WARMUP, int(biggest * 1.2 * 1.6) + 30))
         super().__init__(PanelMarket(self.panel), SimpleNamespace(params=dict(params or {})), cash=cash, costs=costs,
                          start=start, end=end)
-        self.src, self.scale = src, scale
+        self.src, self.scale, self.delist_zero = src, scale, delist_zero
         self.on_step, self.on_log = on_step, on_log
         self.jq = bool(re.search(r"\.XSH[GE]\b", src))
         self._norm: dict[str, str] = {}
@@ -516,6 +523,15 @@ class Runner(Engine):
             self.logs.append((self.today, "warn", f"日志超过 {MAX_LOGS} 行，后面的不再记录"))
             if self.on_log:
                 self.on_log(*self.logs[-1])
+
+    def unmarked_days(self) -> int:
+        """从全市场里选股票时，有多少个交易日的数据没有退市整理期标记。"""
+        if not re.search(r"\b(get_all_securities|get_fundamentals|is_delisting)\b", self.src):
+            return 0
+        if "is_delisting" not in self.panel._cols.get("daily", ()):
+            return len(self.times)
+        return self.panel.con.execute("SELECT count(DISTINCT trade_date) FROM daily WHERE is_delisting IS NULL AND trade_date BETWEEN ? AND ?",
+                                      [self.times[0], self.times[-1]]).fetchone()[0]
 
     # ---- 取数据 ----
     def window(self, codes: list[str], field: str, count: int, skip: bool, fq: str | None, hi: int | None = None,
@@ -708,7 +724,8 @@ class Runner(Engine):
                 # 名单表里没有的，是已经退市的：最后一天有行情之后就不在名单里
                 b = gone or (p.last[c] if table == "daily" and p.basic and c not in p.basic else None)
                 if a <= day and (b is None or day <= b):
-                    rows.append((self.out(c), self.name_of(c), c.split(".")[0], a, b if gone else _FAR, t))
+                    # 退市日期是事后才知道的，不能给脚本：还在名单里的，一律写没有退市
+                    rows.append((self.out(c), self.name_of(c), c.split(".")[0], a, _FAR, t))
             if table == "daily":
                 p.add(p.all_of(table))
         return pd.DataFrame([r[1:] for r in rows], index=[r[0] for r in rows],
@@ -719,7 +736,7 @@ class Runner(Engine):
         _, listed, gone = self.panel.basic.get(c, (None, None, None))
         kind = {"daily": "stock", "fund_daily": "etf", "index_daily": "index"}[self.panel.home[c]]
         return SimpleNamespace(code=self.out(c), display_name=self.name_of(c), name=c.split(".")[0], type=kind,
-                               start_date=listed or self.panel.first[c], end_date=gone or _FAR)
+                               start_date=listed or self.panel.first[c], end_date=gone if gone and gone < self.today else _FAR)
 
     def get_extras(self, info, security_list, start_date=None, end_date=None, df=True, count=None):
         if info != "is_st":
@@ -816,7 +833,8 @@ class Runner(Engine):
         return self._deal(how, code, float(x), line)
 
     def _deal(self, how, code, x, line, o: Order | None = None):
-        b, lot = self.market.tradable(code, self.today), self.market.specs[code].lot
+        b, spec = self.market.tradable(code, self.today), self.market.specs[code]
+        lot = spec.lot
         p = self.pos.get(code)
         held = p.qty if p else 0.0
         px = b.open if b else self.last_price(code)
@@ -846,7 +864,7 @@ class Runner(Engine):
             if small and how.startswith("target") and held > EPS:
                 return None if o is None else o._done(None)  # 已经差不多了，不用动
             if small and buy is not None:
-                self.write("warn", f"{self.name_of(code)} 没买到：{buy:g} 股不够一手（{lot} 股）")
+                self.write("warn", f"{self.name_of(code)} 没买到：{buy:g} 股太少，{spec.board}一次至少买 {lot} 股")
                 return None if o is None else o._done(None)
             qty = min(buy if buy is not None else math.inf, math.inf if cap is None else cap)
             side, args = "buy", {"value": value, "qty": None if qty == math.inf else qty}
@@ -868,10 +886,13 @@ class Runner(Engine):
         for code, pos in list(self.pos.items()):
             name, _, gone = p.basic.get(code, ("退", None, None))
             if gone is None and p.basic and p.home[code] == "daily" and "退" in (name or ""):
-                gone = p.last[code]  # 名单里没有这只，或者名字里带「退」却没写日期：最后一天有行情就是退市日
+                # 名单里没有这只，或者名字里带「退」却没写日期：最后一天有行情就是退市日。
+                # 名单里没有、但离数据最后一天还不到 1 年的，可能只是停牌很久，不当成退市
+                if code in p.basic or (max(p.last.values()) - p.last[code]).days >= 365:
+                    gone = p.last[code]
             if gone is None or t <= gone or t <= p.last[code]:
                 continue
-            px = self.market.last_bar(code, t).close
+            px = 0.0 if self.delist_zero else self.market.last_bar(code, t).close
             self.cash += pos.qty * px
             self.trades.append(engine.Trade(t, code, "sell", "delisted", "退市", price=px, qty=pos.qty, amount=pos.qty * px,
                                             action="退市", note="已退市，按最后一个收盘价折成现金"))

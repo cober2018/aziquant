@@ -15,8 +15,25 @@ def cash_note(res: Result, market: Market) -> str | None:
     wan = math.ceil(worst.need_cash / 10_000)
     spec = market.specs[worst.code]
     one = math.ceil(worst.price * spec.multiplier * spec.lot / 10_000)
-    return (f"有 {len(short)} 次因为钱不够一手没成交。{market.names.get(worst.code, worst.code)} 一手约需 {one} 万，"
+    least = f"{spec.board}一次至少买 {spec.lot} 股，" if spec.board else "一手"
+    return (f"有 {len(short)} 次因为钱不够一手没成交。{market.names.get(worst.code, worst.code)} {least}约需 {one} 万，"
             f"请把本金调到 {wan} 万以上")
+
+
+def script_notes(res: Result, unmarked: int = 0) -> list[str]:
+    """写 Python 的结果要写明的事。unmarked：多少个交易日没有退市整理期标记。"""
+    out = []
+    exdiv = sum(t.status == "adjust" and t.reason.startswith("除权") for t in res.trades)
+    if exdiv:
+        out.append(f"持有期间有 {exdiv} 次除权：分红和送股都折成股数，没有扣红利税")
+    gone = [t for t in res.trades if t.status == "delisted"]
+    if gone:
+        out.append(f"有 {len(gone)} 次手里的股票退市了，按最后一个收盘价折成现金，一共 {sum(t.amount for t in gone):,.0f} 元。"
+                   "实际能不能按这个价卖掉说不准。因为合并、换股退市的，按最后收盘价算更接近；因为面值太低等原因退市的，可能卖不到这个价")
+    if unmarked:
+        out.append("这份数据没有退市整理期标记，选股时去不掉正在退市的股票" if unmarked >= len(res.equity) else
+                   f"有 {unmarked} 个交易日的数据没有退市整理期标记，那些天选股时去不掉正在退市的股票")
+    return out
 
 
 def notes(res: Result, market: Market) -> list[str]:
@@ -25,13 +42,7 @@ def notes(res: Result, market: Market) -> list[str]:
     if first:
         out.append(first)
     out += market.warnings
-    exdiv = sum(t.status == "adjust" and t.reason.startswith("除权") for t in res.trades)
-    if exdiv:
-        out.append(f"持有期间有 {exdiv} 次除权：分红和送股都折成股数，没有扣红利税")
-    gone = [t for t in res.trades if t.status == "delisted"]
-    if gone:
-        out.append(f"有 {len(gone)} 次手里的股票退市了，按最后一个收盘价折成现金，一共 {sum(t.amount for t in gone):,.0f} 元。"
-                   "实际能不能按这个价卖掉说不准，按 0 算的话，期末会更少")
+    out += script_notes(res)
     if market.period != "1d":
         out.append("分钟线：信号在这一分钟收盘后发出，下一分钟开盘成交；下一分钟没有人成交时，单子作废")
     for code, spec in market.specs.items():

@@ -65,7 +65,7 @@ class Panel:
                 for c in part:
                     self.ix[c] = len(self.codes)
                     self.codes.append(c)
-                    self.specs[c] = spec
+                    self.specs[c] = rules.stock(c) if table == "daily" else spec
 
     def _query(self, table: str, codes: list[str], exprs: list[str], lo: date, hi: date):
         con = self.con

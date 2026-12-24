@@ -19,7 +19,9 @@ from pathlib import Path
 
 import duckdb
 
-from . import check, lint, script
+from . import check, health, lint, notes, script
+from .metrics import round_trips, summarize
+from .panel import WARMUP
 
 LOW_MEMORY = 1.6e9  # 全市场 10 年实测要 1.8 GB 左右，可用的比这还少就先建议 3 年
 
@@ -78,7 +80,7 @@ def row(t) -> tuple:
 
 
 def work(spec: dict, send) -> None:
-    """跑一次。send(类型, 内容)：step 进度 / log 日志 / done 结果 / error 出错。"""
+    """跑一次。send(类型, 内容)：step 进度 / log 日志 / done 结果 / hstep 体检进度 / health 体检 / error 出错。"""
     t0, last = time.time(), [0.0]
 
     def step(k, n, d):
@@ -88,21 +90,83 @@ def work(spec: dict, send) -> None:
 
     con = duckdb.connect(spec["db"], read_only=True)
     con.execute("SET memory_limit = '512MB'")
+    src, start, end = spec["src"], date.fromisoformat(spec["start"]), date.fromisoformat(spec["end"])
+    pos: list = []
+
+    def watch(k, n, d):
+        now = [[c, p.qty, p.avg, p.opened] for c, p in r.pos.items()]
+        if not pos or pos[-1][1:] != [now, r.cash]:
+            pos.append([d, now, r.cash])
+        step(k, n, d)
+
     try:
-        r = script.Runner(con, spec["src"], date.fromisoformat(spec["start"]), date.fromisoformat(spec["end"]),
-                          cash=spec["cash"], params=spec.get("params"), on_step=step,
+        r = script.Runner(con, src, start, end, cash=spec["cash"], on_step=watch,
                           on_log=lambda d, level, text: send("log", {"day": d, "level": level, "text": text}))
         res = r.run()
+        first = res, summarize(res, r.market), round_trips(res, r.market)
+        bench = _bench(r)
+        opens = r.panel.m["open"]
+        trades = []
+        for t in res.trades:
+            o = float(opens[r.panel.day_ix[t.t], r.panel.ix[t.code]])
+            pnl = [x.pnl for x in first[2] if x.code == t.code and x.closed == t.t] if t.side == "sell" else []
+            trades.append({**asdict(t), "open": o if o == o else None, "pnl": sum(pnl) if pnl else None})
         send("done", {"cash": res.cash0, "equity": res.equity, "codes": len(r.panel.codes), "seconds": time.time() - t0,
-                      "peak": _peak(), "benchmark": r.benchmark, "records": r.records,
-                      "names": {c: r.name_of(c) for c in {t.code for t in res.trades}},
-                      "trades": [asdict(t) for t in res.trades]})
+                      "peak": _peak(), "bench": bench, "records": r.records, "pos": pos,
+                      "sum": {**asdict(first[1]), "open_trips": sum(x.closed is None for x in first[2])},
+                      "notes": notes.script_notes(res, r.unmarked_days()),
+                      "names": {c: r.name_of(c) for c in {t.code for t in res.trades}}, "trades": trades})
+        if spec.get("health"):
+            _health(con, spec, r, first, bench, send)
     except script.ScriptError as e:
         send("error", {"line": e.line, "text": e.text})
     except MemoryError:
         send("error", {"line": 0, "text": "内存不够了，请把时间缩短一些再跑"})
     finally:
         con.close()
+
+
+def _bench(r: script.Runner) -> dict | None:
+    """脚本里 set_benchmark 写的那个：从回测前一个交易日的收盘算起，折成和本金一样多的钱。"""
+    if r.benchmark is None:
+        return None
+    r.need([r.benchmark])
+    p, j = r.panel, r.panel.ix[r.benchmark]
+    rows = [p.day_ix[t] for t in r.times]
+    at = p.at[:, j]
+    if at[rows[0]] < 0:
+        return None
+    before = at[rows[0] - 1] if rows[0] and at[rows[0] - 1] >= 0 else at[rows[0]]
+    px = p.m["close"][:, j] * p.m["factor"][:, j]
+    vals = [float(px[at[i]] / px[before]) for i in rows]
+    top, dd = 1.0, 0.0
+    for v in vals:
+        top = max(top, v)
+        dd = max(dd, 1 - v / top)
+    return {"code": r.benchmark, "name": r.name_of(r.benchmark), "ret": vals[-1] - 1, "dd": dd, "vals": [v * r.cash0 for v in vals]}
+
+
+def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, send) -> None:
+    numbers = lint.constants(spec["src"])
+    days = [t for t, _ in first[0].equity]
+    total = 1 + (2 if len(days) >= health.MIN_DAYS_SPLIT else 0) + 2 * sum(bool(v) for v in numbers.values())
+    done = [0]
+    send("hstep", {"done": 0, "total": total})
+
+    def run(change=None, a=None, b=None, doubled=False):
+        # 参数改大以后，可能要更早的数据；够用就接着用已经读好的那份
+        biggest = max([abs(v) for v in (change or {}).values()], default=0)
+        same = a in (None, days[0]) and biggest * 1.6 + 30 <= WARMUP
+        x = script.Runner(con, spec["src"], a or days[0], b or days[-1], cash=spec["cash"], params=change,
+                          scale=2.0 if doubled else 1.0, panel=r.panel if same and b in (None, days[-1]) else None)
+        res = x.run()
+        out = res, summarize(res, x.market), round_trips(res, x.market)
+        done[0] += 1
+        send("hstep", {"done": min(done[0], total), "total": total})
+        return out
+
+    h = health.check_script(run, first, numbers, (bench["name"], bench["ret"], bench["dd"]) if bench else None)
+    send("health", {"n": h.checked, "passed": h.passed, "made": h.profitable, "items": [asdict(i) for i in h.items]})
 
 
 def start(spec: dict) -> subprocess.Popen:
