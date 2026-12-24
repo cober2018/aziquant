@@ -46,3 +46,8 @@ def test_no_evaluative_words(con):
         h = health.check(market.load(con, code), tpl, {"code": code}, cash=3_000_000 if code == "DEMOF" else 1_000_000)
         text = h.headline() + "".join(i.title + i.text for i in h.items)
         assert not [w for w in banned if w in text]
+
+
+def test_buy_hold_is_not_compared_with_itself(con):
+    h = health.check(market.load(con, "DEMOA"), "buy_hold", {"code": "DEMOA"})
+    assert by_key(h)["hold"].status == health.NA

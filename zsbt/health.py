@@ -76,7 +76,9 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
     # 1 跑赢一直拿着不动了吗
     _, bh = _run(market, "buy_hold", {"code": code}, cash, costs, start, end, lots)
     how = f"同样最多 {lots} 手、名义金额不超过本金，一直做多主力连续" if spec.kind == "future" else "第一天开盘买入一直拿到最后"
-    items.append(Item("hold", "跑赢一直拿着不动了吗", PASS if s.total_return >= bh.total_return else FAIL,
+    same = template == "buy_hold"
+    items.append(Item("hold", "跑赢一直拿着不动了吗", NA if same else PASS if s.total_return >= bh.total_return else FAIL,
+                      "这个规则就是一直拿着，不用和自己比。" if same else
                       f"这个规则总收益 {_pct(s.total_return)}，最多回落 {_pct(s.max_drawdown)}；"
                       f"{how}总收益 {_pct(bh.total_return)}，最多回落 {_pct(bh.max_drawdown)}。",
                       {"rule": s.total_return, "hold": bh.total_return,
