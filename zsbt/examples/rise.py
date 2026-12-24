@@ -10,6 +10,7 @@ NEW_DAYS = 90     # 上市不满几天的不要
 
 
 def initialize(context):
+    set_benchmark('000300.SH')      # 和沪深 300 比。要先导入指数日线
     set_option('use_real_price', True)
     run_monthly(rebalance, monthday=1, time='09:30')
 

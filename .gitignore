@@ -7,3 +7,5 @@ __pycache__/
 design/shots/
 *.egg-info/
 HANDOFF*.md
+/dist/
+/build/

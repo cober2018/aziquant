@@ -185,7 +185,9 @@ def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, zero: 
 
 def start(spec: dict) -> subprocess.Popen:
     """开一个新进程跑。从 stdout 一行一行读；停止用 .kill()。"""
-    p = subprocess.Popen([sys.executable, "-m", "zsbt.runner", "--child"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    # 打包成软件以后没有单独的 python，软件自己带上 --child 再开一份
+    cmd = [sys.executable, "--child"] if getattr(sys, "frozen", False) else [sys.executable, "-m", "zsbt.runner", "--child"]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL, text=True, encoding="utf-8", cwd=Path(__file__).parent.parent)
     p.stdin.write(json.dumps(spec, ensure_ascii=False))
     p.stdin.close()
@@ -199,7 +201,7 @@ def _leave_with(parent: int) -> None:
     os._exit(1)
 
 
-def _child() -> None:
+def child() -> None:
     threading.Thread(target=_leave_with, args=(os.getppid(),), daemon=True).start()
     spec = json.loads(sys.stdin.read())
     pipe = os.fdopen(os.dup(1), "w", encoding="utf-8")
@@ -252,4 +254,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(_child() if sys.argv[1:] == ["--child"] else main())
+    sys.exit(child() if sys.argv[1:] == ["--child"] else main())

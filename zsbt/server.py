@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import uuid
 import zipfile
@@ -665,7 +666,8 @@ class App:
         if first is None:
             raise Fail(400, "还没有 A股日线，先到「数据」页导入")
         begin, why = runner.suggest(first, last, whole, runner.free_memory())
-        return {"first": first, "last": last, "start": begin, "why": why, "last_seconds": self.timing.get((demo, whole))}
+        return {"first": first, "last": last, "start": begin, "why": why, "last_seconds": self.timing.get((demo, whole)),
+                "last_health": self.timing.get((demo, whole, "health"))}
 
     def py_run(self, body) -> dict:
         src, demo = self._src(body), bool(body.get("sample"))
@@ -721,12 +723,14 @@ class App:
                     out = python_result(run, m)
                     self._keep(out)
                     run.update(result=out["id"], health="running", status="done")
+                    began = time.monotonic()
                 elif kind == "hstep":
                     run.update(health_done=m["done"], health_total=m["total"])
                 elif kind == "health":
                     if run["result"] in self.results:
                         self.results[run["result"]]["health"] = m
                     run["health"] = "done"
+                    self.timing[run["sample"], run["whole"], "health"] = round(time.monotonic() - began, 1)
         except Exception as e:
             log_error(e)
             proc.kill()

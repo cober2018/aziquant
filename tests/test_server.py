@@ -374,7 +374,7 @@ def test_python_run_result_health_bars_and_record(start):
     c = start()
     ex = {e["id"]: e for e in c.ok("GET", "/api/examples")["examples"]}
     assert set(ex) == {"ma", "equal", "rise", "fall"} and all("不是推荐" in ex[k]["src"] for k in ("rise", "fall"))
-    j, logs = finish(c, py(c, ex["equal"]["src"].replace("def initialize(context):\n", "def initialize(context):\n    set_benchmark('DEMOIDX')\n")))
+    j, logs = finish(c, py(c, ex["equal"]["src"]))
     assert (j["status"], j["health"], j["health_done"]) == ("done", "done", j["health_total"]) and logs
     r = c.ok("GET", f"/api/py/result?id={j['result']}")
     assert r["bench"]["name"] == "示例指数" and len(r["bench"]["vals"]) == len(r["dates"]) == len(r["equity"])
@@ -437,3 +437,15 @@ def test_old_code_is_swapped_and_told(start, monkeypatch):
     a, b = (c.ok("POST", "/api/backtest", {**RULE, "sample": True, "code": k}) for k in ("OLD", "DEMOA"))
     assert a["notes"][0].startswith("OLD 已换成 DEMOA") and a["notes"][1:] == b["notes"]
     assert (a["rule"], a["sum"], a["health"]) == (b["rule"], b["sum"], b["health"])
+
+
+def test_examples_say_what_to_compare_with(start):
+    """三个多只的例子都写了和谁比：示例数据用示例指数，全市场的用沪深 300；没有这份数据就提示，不出错。"""
+    c = start()
+    ex = {e["id"]: e["src"] for e in c.ok("GET", "/api/examples")["examples"]}
+    assert "'DEMOIDX'" in ex["equal"] and all("set_benchmark('000300.SH')" in ex[k] for k in ("rise", "fall"))
+    j, _ = finish(c, py(c, ex["equal"]))
+    assert c.ok("GET", f"/api/py/result?id={j['result']}")["bench"]["name"] == "示例指数"
+    assert c.ok("GET", "/api/py/range?sample=1&whole=0")["last_health"] is not None
+    j, logs = finish(c, py(c, ex["rise"]))
+    assert j["status"] == "done" and any("000300.SH" in x["text"] for x in logs)

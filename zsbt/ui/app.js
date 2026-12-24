@@ -722,7 +722,7 @@
     if (line) setTimeout(() => $('#code') && goLine(line), 80);
   }
   function renderPy() {
-    const D = S.py, c = $('#content'), lead = '用 Python 写规则。写法和常见的回测平台一样，常用函数的名字也一样。';
+    const D = S.py, c = $('#content'), lead = '用 Python 写规则。写法和常见的回测平台相近，支持哪些看「能用的函数」。';
     if (!S.examples || !D) {
       head('搭规则', lead, '');
       c.innerHTML = modeTabs() + '<div class="panel cmp-empty" id="mode-body" role="tabpanel" aria-labelledby="mode-py">' + (S.exErr ? '<p role="alert">' + esc(S.exErr) + '。</p><button class="btn" style="margin-top:12px" type="button" id="ex-again">再试一次</button>' : '<p role="status">正在读取…</p>') + '</div>';
@@ -790,8 +790,10 @@
       (x.time ? '这一版写 Python 只能用日线。可以把时间改成 09:30（开盘成交）。<div class="fix"><button type="button" class="btn sm" data-930="' + x.line + '" data-was="' + esc(x.time) + '">改成 09:30 再跑</button><span class="xs">09:30 按开盘价成交，结果会和 ' + esc(x.time) + ' 不一样。</span></div>' : '') + '</div></li>').join('') + '</ul></div>';
   }
   const LOG_MAX = 500;
+  const logTitle = (D) => { $('#log-h').textContent = D.logs.length && !running(D) && D.src !== D.ran ? '上次运行的日志（代码后来改过）' : '日志'; };
   function drawLogs() {
-    const D = S.py, box = $('#logs'), ls = D.logs.filter((x) => !D.onlyBad || x.level !== 'info');
+    const D = S.py; logTitle(D);
+    const box = $('#logs'), ls = D.logs.filter((x) => !D.onlyBad || x.level !== 'info');
     const end = box.scrollHeight - box.scrollTop - box.clientHeight < 30, none = !D.logs.length;
     $('.py').classList.toggle('no-logs', none); box.hidden = none; $('#log-only').hidden = none;
     $('#log-none').textContent = none ? (running(D) ? '还没有写日志。' : '运行以后，脚本写的日志，没买到、没卖出的原因，都会出现在这里。') : '';
@@ -812,9 +814,16 @@
     } else {
       const hc = R && R.status !== 'running' && R.health === 'running', sec = D.range && D.range.last_seconds;
       el.innerHTML = '<button class="btn primary lg" type="button" id="go"' + (D.busy || !D.range ? ' disabled' : '') + '>' + (D.busy ? '正在检查代码…' : D.stopped ? '从头再跑' : '开始回测') + '</button>' +
-        (D.fail ? errBox(esc(D.fail) + '。') : '') + '<p class="xs faint" aria-live="polite">' + D.say + (hc ? '上一次的体检还在算，现在开始会先停掉它。' : '') + (sec ? '上次用了' + (sec < 1 ? '不到 1' : ' ' + nf.format(sec)) + ' 秒。' : '') + '先检查代码，再开始跑。也可以按 <kbd>' + MOD + '</kbd> + <kbd>回车</kbd>。</p>';
+        (D.fail ? errBox(esc(D.fail) + '。') : '') + '<p class="xs faint" aria-live="polite">' + D.say + (hc ? '上一次的体检还在算，现在开始会先停掉它。' : '') + (sec ? '上次用了' + (sec < 1 ? '不到 1' : ' ' + nf.format(sec)) + ' 秒。' : '') + healthAhead(D) + '先检查代码，再开始跑。也可以按 <kbd>' + MOD + '</kbd> + <kbd>回车</kbd>。</p>';
     }
   }
+  // 全市场的体检要跑很久，开始以前先说明白
+  function healthAhead(D) {
+    if (!D.whole) return '';
+    const t = D.range && D.range.last_health;
+    return '跑完会自动体检，要把代码再跑好几遍，' + (t ? '上次用了' + (t < 60 ? ' ' + Math.round(t) + ' 秒' : '约 ' + Math.round(t / 60) + ' 分钟') : HEALTH_GUESS) + '，中途可以点「不算了」。';
+  }
+  const HEALTH_GUESS = '大约要几分钟';
   function goLine(n) {
     const c = $('#code'), ls = c.value.split('\n'), at = ls.slice(0, n - 1).join('\n').length + (n > 1 ? 1 : 0);
     c.focus({ preventScroll: true }); c.setSelectionRange(at, at + (ls[n - 1] || '').length);
@@ -835,7 +844,7 @@
       const c = await call('/api/py/check', { src }); D.issues = c.issues;
       if (!c.issues.some((x) => !x.warn)) {
         const d = await call('/api/py/run', { src, title: D.name + (!D.outside && D.src !== D.base && !D.name.endsWith('（改过）') ? '（改过）' : ''), start: D.from, end: D.to, cash: D.cash, sample: D.sample });
-        D.logs = []; started = d.id;
+        D.logs = []; D.ran = src; started = d.id;
       }
     } catch (e) { if (e.data && e.data.issues) D.issues = e.data.issues; else D.fail = e.message; }
     D.busy = false;
@@ -926,7 +935,7 @@
       const t = e.target;
       if (t.name === 'py-from' || t.name === 'py-to') { D[t.name.slice(3)] = t.value; D.touched = true; $('#py-date').innerHTML = ''; }
       if (t.name === 'py-cash') { D.cash = +t.value; t.removeAttribute('aria-invalid'); }
-      if (t === code) { D.src = code.value; D.issues = []; paintPy(); drawIssues(); drawSum(); if (D.outside) drawGo(); }
+      if (t === code) { D.src = code.value; D.issues = []; paintPy(); drawIssues(); logTitle(D); drawSum(); if (D.outside) drawGo(); }
       clearTimeout(wait); wait = setTimeout(() => { keepPy(); if (t === code) prepPy(D); }, 600);
     };
     code.onkeydown = (e) => {

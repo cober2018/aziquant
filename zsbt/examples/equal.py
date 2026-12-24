@@ -4,6 +4,7 @@ STOCKS = ['DEMOA', 'DEMOB', 'DEMOETF']     # 示例数据里的代码，换成�
 
 
 def initialize(context):
+    set_benchmark('DEMOIDX')      # 和示例指数比。换成自己的股票时，这里改成 '000300.SH'（沪深 300）
     set_option('use_real_price', True)
     run_monthly(rebalance, monthday=1, time='09:30')
 
