@@ -415,6 +415,7 @@ def test_own_data_is_kept_still_while_script_runs(start, packs):
     assert span["first"] == "2021-01-04" and span["last"] == "2025-12-31" and span["last_seconds"] is None
     rid = py(c, LOOP, sample=False)
     assert c.send("POST", "/api/table/delete", {"table": "daily"})[0] == 409
+    assert c.ok("GET", "/api/table?table=daily")["bars"] and c.ok("POST", "/api/backtest", RULE)["sum"]["trades"] > 0
     assert c.ok("GET", "/api/codes?q=demoa")["codes"][0]["name"] == "示例股票 A"
     c.ok("POST", "/api/py/stop", {"id": rid})
     c.ok("POST", "/api/table/delete", {"table": "daily"})
@@ -425,3 +426,13 @@ def test_blanks_to_code(start):
     src = c.ok("POST", "/api/to-code", {k: RULE[k] for k in ("template", "params", "code")})["src"]
     assert "FAST = 5" in src and c.ok("POST", "/api/py/check", {"src": src}) == {"issues": [], "whole_market": False}
     assert c.send("POST", "/api/to-code", {"template": "ma_cross", "code": "X", "params": {"direction": "short"}})[0] == 400
+
+
+def test_old_code_is_swapped_and_told(start, monkeypatch):
+    from zsbt import rules
+    monkeypatch.setitem(rules.RENAMED, "OLD", "DEMOA")
+    c = start()
+    assert [(x["code"], x["name"]) for x in c.ok("GET", "/api/codes?sample=1&q=old")["codes"]] == [("OLD", "示例股票 A（已换成 DEMOA）")]
+    a, b = (c.ok("POST", "/api/backtest", {**RULE, "sample": True, "code": k}) for k in ("OLD", "DEMOA"))
+    assert a["notes"][0].startswith("OLD 已换成 DEMOA") and a["notes"][1:] == b["notes"]
+    assert (a["rule"], a["sum"], a["health"]) == (b["rule"], b["sum"], b["health"])

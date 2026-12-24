@@ -124,7 +124,7 @@ def by_name(tree: ast.AST) -> list[Issue]:
     """用到股票名称的地方。只拿来判断 ST、退市的不提醒，那两样是按当天给的。"""
     fine = {id(x) for n in ast.walk(tree) if isinstance(n, ast.Compare) and isinstance(n.left, ast.Constant)
             and n.left.value in ("ST", "*ST", "*", "退", "退市") for x in ast.walk(n)}
-    return [Issue(n.lineno, "数据里没有以前的名称，这里拿到的是代码，前面标着当天是不是 ST、退市。不能按名称里的字选股票", warn=True)
+    return [Issue(n.lineno, "数据包里没有改名记录时，这里拿到的是代码，前面标着当天是不是 ST、退市，按名称里的字选不出股票", warn=True)
             for n in ast.walk(tree) if id(n) not in fine and isinstance(n, ast.Attribute)
             and (n.attr == "display_name" or n.attr == "name" and isinstance(n.value, ast.Subscript))]
 

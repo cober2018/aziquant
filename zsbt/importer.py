@@ -31,6 +31,7 @@ KEYS: dict[str, tuple[str, ...]] = {
     "adj_factor": ("ts_code", "trade_date"),
     "suspend": ("ts_code", "trade_date"),
     "stock_basic": ("ts_code",),
+    "name_history": ("ts_code", "start_date"),
     "trade_calendar": ("trade_date",),
     "minute_1m": ("ts_code", "bar_time"),
     "index_daily": ("ts_code", "trade_date"),

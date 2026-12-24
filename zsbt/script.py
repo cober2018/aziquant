@@ -279,7 +279,7 @@ class _Now:
 
     @property
     def name(self):
-        return ("退市" if self.is_delisting else "ST" if self.is_st else "") + self._r.out(self._c)
+        return self._r.shown(self._c, self._r.i)
 
 
 class _CurrentData(dict):
@@ -492,8 +492,18 @@ class Runner(Engine):
             self.panel.add(new)
         return got
 
+    def shown(self, c: str, i: int) -> str:
+        """脚本看到的名称：有改名记录就是第 i 天的真名；没有的话是代码，前面标那天是不是 ST、退市。"""
+        p = self.panel
+        real = p.name_at(c, p.days[i])
+        if real or p.home[c] != "daily":
+            return real or self.out(c)
+        k, j = p.at[i, p.ix[c]], p.ix[c]
+        flag = lambda n: k >= 0 and p.field(n)[k, j] > 0
+        return ("退市" if flag("is_delisting") else "ST" if flag("is_st") else "") + self.out(c)
+
     def name_of(self, code: str) -> str:
-        """软件自己写说明时用的名称。名称表里是现在的名字，改名、ST、退市都是后来的事，所以不给脚本：脚本拿到的是代码。"""
+        """软件自己写说明时用的名称。名称表里是现在的名字，改名、ST、退市都是后来的事，不能给脚本；脚本用 shown。"""
         name = re.sub(r"^(S\*ST|SST|\*ST|ST|退市)|退$", "", (self.panel.basic.get(code) or ("",))[0] or "")
         return name or self.out(code)
 
@@ -730,12 +740,12 @@ class Runner(Engine):
             table = {"stock": "daily", "etf": "fund_daily", "index": "index_daily"}.get(t)
             if table is None:
                 raise ScriptError(f"这一版没有 {t} 这类标的，能用的有：stock、etf、index")
+            if table == "daily":
+                p.add(p.all_of(table))
             for c in p.all_of(table):
                 if self._alive(c, day):
                     # 退市日期是事后才知道的，不能给脚本：还在名单里的，一律写没有退市
-                    rows.append((self.out(c), self.out(c), c.split(".")[0], self._listed(c), _FAR, t))
-            if table == "daily":
-                p.add(p.all_of(table))
+                    rows.append((self.out(c), self.shown(c, max(i, 0)), c.split(".")[0], self._listed(c), _FAR, t))
         return pd.DataFrame([r[1:] for r in rows], index=[r[0] for r in rows],
                             columns=["display_name", "name", "start_date", "end_date", "type"])
 
@@ -743,7 +753,7 @@ class Runner(Engine):
         c = self.need([code])[0]
         gone = self.panel.basic.get(c, (None, None, None))[2]
         kind = {"daily": "stock", "fund_daily": "etf", "index_daily": "index"}[self.panel.home[c]]
-        return SimpleNamespace(code=self.out(c), display_name=self.out(c), name=c.split(".")[0], type=kind,
+        return SimpleNamespace(code=self.out(c), display_name=self.shown(c, self.i), name=c.split(".")[0], type=kind,
                                start_date=self._listed(c), end_date=gone if gone and gone < self.today else _FAR)
 
     def get_extras(self, info, security_list, start_date=None, end_date=None, df=True, count=None):

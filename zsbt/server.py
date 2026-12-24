@@ -55,7 +55,7 @@ PRICE = {
 RUNNABLE = {"daily", "fund_daily", "cb_daily", "main_continuous_daily", "index_daily"}
 # 配套表：回测时自动用到，不单独列在前面
 AUX = {
-    "adj_factor": "复权因子", "suspend": "停牌记录", "trade_calendar": "交易日历", "stock_basic": "股票名单",
+    "adj_factor": "复权因子", "suspend": "停牌记录", "trade_calendar": "交易日历", "stock_basic": "股票名单", "name_history": "改名记录",
     "fund_basic": "ETF 名单", "cb_basic": "可转债名单", "index_basic": "指数名单", "fut_basic": "期货合约资料",
 }
 DEMO_NAMES = {"DEMOA": "示例股票 A", "DEMOB": "示例股票 B", "DEMOETF": "示例 ETF", "DEMOCB": "示例可转债",
@@ -455,8 +455,7 @@ class App:
 
     def preview(self, q) -> dict:
         t = self.table(q.get("table"))
-        self.idle()
-        with self.db() as con:
+        with self.look(False) as con:
             tbl = importer._q(t["id"])
             cols = [c for c, _ in importer._columns(con, tbl) if c != "_ver"]
             tc = importer._time_col(cols)
@@ -630,9 +629,12 @@ class App:
             names |= DEMO_NAMES
             for table, kind in kinds.items():
                 if importer._exists(con, table):
-                    found += [(c, names.get(c, c), kind, table, str(a), str(b)) for c, a, b in con.execute(
-                        f"SELECT ts_code, min(trade_date), max(trade_date) FROM {table} GROUP BY 1 ORDER BY 1").fetchall()
-                        if word in c.lower() or word in names.get(c, "").lower()]
+                    rows = {c: (names.get(c, c), a, b) for c, a, b in con.execute(
+                        f"SELECT ts_code, min(trade_date), max(trade_date) FROM {table} GROUP BY 1 ORDER BY 1").fetchall()}
+                    for old, new in (market.renamed(con) if table == "daily" else {}).items():
+                        rows[old] = (f"{names.get(new, new)}（已换成 {new}）", *rows[new][1:])
+                    found += [(c, n, kind, table, str(a), str(b)) for c, (n, a, b) in rows.items()
+                              if word in c.lower() or word in n.lower()]
         return {"codes": [dict(zip(("code", "name", "kind", "table", "first", "last"), f)) for f in found[:FEW]],
                 "more": max(0, len(found) - FEW)}
 
@@ -680,6 +682,8 @@ class App:
                     "SELECT 1 FROM daily WHERE trade_date BETWEEN ? AND ? LIMIT 1", [begin, end]).fetchone():
                 raise Fail(400, "这段时间没有 A股日线数据")
         with self.guard:
+            if self.py and self.py["status"] != "running" and self.py["health"] != "running":
+                self.py["proc"].wait()  # 已经送完结果，正在退出
             if self.py and self.py["proc"].poll() is None:
                 raise Fail(409, "上一个脚本还在跑，等它跑完，或者先点停止")
             if not demo:
@@ -799,15 +803,18 @@ class App:
         s = parse_spec(body)
         if s["sample"]:  # 示例数据单独放一个库，不和用户自己的数据混在一起
             self.ready_sample()
-        else:
-            self.idle()
         with self.look(s["sample"]) as con:
+            new = market.renamed(con, s["code"]).get(s["code"])
+            if new:
+                old, s["code"], s["params"]["code"] = s["code"], new, new
             try:
                 m = market.load(con, s["code"])
             except KeyError as e:
                 raise Fail(400, e.args[0]) from None
             m.names[s["code"]] = code_name(con, s["code"])
         out = {"id": uuid.uuid4().hex, **run_spec(m, s)}
+        if new:
+            out["notes"].insert(0, f"{old} 已换成 {new}：公司换过代码，新代码下面有从头到尾的行情")
         self._keep(out)
         return out
 

@@ -164,6 +164,30 @@ def _load_minute(con, code: str, start: date | None, end: T | None) -> Market:
     return Market(list(bars) + empty, {code: bars}, {code: spec}, period="1m", warnings=warn)
 
 
+def renamed(con, only: str | None = None) -> dict[str, str]:
+    """换过代码的公司：旧代码 → 新代码。only：只看这一只，快一些。
+
+    新代码下面有从头到尾的行情。旧的数据包里旧代码还有一份重复的，不能当成两只，也不是退市。
+    认法：旧代码最后一个有成交的日子，另一只的收盘价、成交量、成交额都和它一样，而且之后还有行情。
+    """
+    if not _has(con, "daily"):
+        return {}
+    have = lambda c: con.execute("SELECT 1 FROM daily WHERE ts_code = ? LIMIT 1", [c]).fetchone()
+    out = {a: b for a, b in rules.RENAMED.items() if only in (None, a) and have(b)}
+    if out and only or not {"vol", "amount"} <= {r[0] for r in con.execute("DESCRIBE daily").fetchall()}:
+        return out
+    if only:
+        a, b = con.execute("SELECT max(trade_date) FILTER (ts_code = ?), max(trade_date) FROM daily", [only]).fetchone()
+        if a in (None, b):
+            return out
+    return out | dict(con.execute("""WITH e AS (SELECT ts_code, max(trade_date) FILTER (vol > 0) d FROM daily GROUP BY 1),
+        o AS (SELECT t.* FROM daily t JOIN e ON e.ts_code = t.ts_code AND e.d = t.trade_date
+              WHERE e.d < (SELECT max(d) FROM e) AND ($only IS NULL OR t.ts_code = $only))
+        SELECT o.ts_code, n.ts_code FROM o JOIN daily n ON n.trade_date = o.trade_date AND n.close = o.close AND n.vol = o.vol
+          AND n.amount = o.amount AND n.ts_code <> o.ts_code JOIN e ON e.ts_code = n.ts_code AND e.d > o.trade_date""",
+        {"only": only}).fetchall())
+
+
 def load(con, code: str, end: T | None = None, period: str = "1d", start: date | None = None) -> Market:
     """读一只标的的历史（到 end 为止）。早于回测开始日的历史也读进来，给均线预热用。
 

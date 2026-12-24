@@ -12,7 +12,7 @@ import numpy as np
 
 from . import rules
 from .engine import Bar
-from .market import _has
+from .market import _has, renamed
 
 CORE = ("open", "close", "factor", "high_limit", "low_limit")  # 撮合要用的；别的字段脚本用到才读
 # 日线表里的估值列 → (脚本里的名字, 换算)。市值从万元换成亿元，股本从万股保持万股。
@@ -55,19 +55,18 @@ class Panel:
         if "listed_days" in self._cols.get("daily", ()):
             self.listed = dict(con.execute("SELECT ts_code, min(trade_date) - min_by(listed_days, trade_date)::INTEGER FROM daily "
                                            "WHERE listed_days IS NOT NULL GROUP BY 1").fetchall())
-        self.renamed = self._renamed()  # 换过代码的：旧代码 → 新代码
+        self.renamed = renamed(con)
         for c in self.renamed:
-            del self.home[c]
+            self.home.pop(c, None)
+        self.called: dict[str, list[tuple[date, str]]] = {}  # 代码 → [(从哪天起, 叫什么)]，数据包里有改名记录才有
+        if _has(con, "name_history"):
+            for c, a, n in con.execute("SELECT ts_code, start_date::DATE, name FROM name_history "
+                                       "WHERE start_date IS NOT NULL AND name IS NOT NULL ORDER BY 1, 2").fetchall():
+                self.called.setdefault(c, []).append((a, n))
 
-    def _renamed(self) -> dict[str, str]:
-        """换过代码的公司，新代码下面有从头到尾的行情，旧代码那份是重复的，不能当成两只，也不是退市。
-        认法：旧代码最后一个有成交的日子，另一只的收盘价、成交量、成交额都和它一样，而且之后还有行情。"""
-        if not {"vol", "amount"} <= self._cols.get("daily", set()):
-            return {}
-        return dict(self.con.execute("""WITH e AS (SELECT ts_code, max(trade_date) FILTER (vol > 0) d FROM daily GROUP BY 1),
-            o AS (SELECT t.* FROM daily t JOIN e ON e.ts_code = t.ts_code AND e.d = t.trade_date WHERE e.d < (SELECT max(d) FROM e))
-            SELECT o.ts_code, n.ts_code FROM o JOIN daily n ON n.trade_date = o.trade_date AND n.close = o.close AND n.vol = o.vol
-              AND n.amount = o.amount AND n.ts_code <> o.ts_code JOIN e ON e.ts_code = n.ts_code AND e.d > o.trade_date""").fetchall())
+    def name_at(self, code: str, day: date) -> str | None:
+        """这一天叫什么。没有改名记录，或者记录里最早的一条还在这天之后，是 None。"""
+        return next((n for a, n in reversed(self.called.get(code, ())) if a <= day), None)
 
     def all_of(self, table: str) -> list[str]:
         return sorted(c for c, t in self.home.items() if t == table)

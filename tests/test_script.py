@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from zsbt import check, importer, lint, notes, runner, sample, script
+from zsbt import check, importer, lint, notes, rules, runner, sample, script
 from zsbt.engine import Engine
 from zsbt.market import load
 from zsbt.metrics import round_trips
@@ -396,7 +396,8 @@ order_target('DEMOA', 1000 if context.current_dt.day % 2 else 0)
 order_target_value('DEMOB', 30000)""")
 
 
-def test_nothing_from_the_future_reaches_the_script(con):
+@pytest.mark.parametrize("history", [False, True])
+def test_nothing_from_the_future_reaches_the_script(con, history):
     """把某一天以后的价格、因子、ST、退市标记、名称、退市日期全改掉，那天以前脚本看到的和买卖的都不能变。"""
     cut, seen = date(2021, 6, 30), []
     for later in (False, True):
@@ -409,6 +410,9 @@ def test_nothing_from_the_future_reaches_the_script(con):
                   f"10.0 * {k} AS pe_ttm, (trade_date - DATE '2015-01-05') AS listed_days FROM daily")
         c.execute(f"CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT DISTINCT ts_code, '{'*ST新名退' if later else '原名'}' AS name, DATE '2015-01-05' list_date, "
                   f"{'DATE' if later else 'NULL::DATE --'} '2021-07-20' \n AS delist_date FROM daily" + (" WHERE ts_code <> 'DEMOB'" if later else ""))
+        if history:
+            c.execute(f"CREATE OR REPLACE TEMP TABLE name_history AS SELECT * FROM (VALUES ('DEMOA', '老名字', DATE '2015-01-05'), ('DEMOA', 'ST老名字', DATE '2021-03-01'), "
+                      f"('DEMOB', '{'后来的名字' if later else '别的名字'}', DATE '2021-07-15')) t(ts_code, name, start_date)")
         r, res = go(c, EVERYTHING, start=date(2021, 1, 20), end=date(2021, 8, 31))
         seen.append(([x for x in r.logs if x[0] <= cut and x[1] == "info"], [row(t) for t in res.trades if t.t <= cut], [v for t, v in res.equity if t <= cut]))
         after = [x for x in r.logs if x[0] > cut]
@@ -430,6 +434,23 @@ def test_renamed_code_is_one_stock_not_a_delisting(con):
     assert {x[2] for x in r.logs if x[1] == "info"} == {f"{n} False"}
     assert any("后来改成了 DEMOA" in x[2] for x in r.logs)
     assert {t.code for t in res.trades} == {"DEMOA"} and not [t for t in res.trades if t.status == "delisted"]
+    c.close()
+
+
+def test_renamed_code_without_old_rows(con, monkeypatch):
+    """新的数据包里没有旧代码的行情：靠写在规则里的对照表。"""
+    monkeypatch.setitem(rules.RENAMED, "OLD", "DEMOA")
+    monkeypatch.setitem(rules.RENAMED, "OLD2", "NOTHERE")
+    r, res = go(con, one("order_target('OLD', 1000)"), end=date(2021, 5, 31))
+    assert {t.code for t in res.trades} == {"DEMOA"} and r.panel.renamed == {"OLD": "DEMOA"}
+
+
+def test_real_name_of_the_day(con):
+    """有改名记录时给当天的真名，记录开始以前给代码；没有记录的给代码。"""
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE name_history AS SELECT * FROM (VALUES ('DEMOA', '原名', DATE '2021-01-06'), ('DEMOA', 'ST原名', DATE '2021-01-08')) t(ts_code, name, start_date)")
+    r, _ = go(c, one("n = get_current_data()\nlog.info(n['DEMOA'].name, get_security_info('DEMOA').display_name, n['DEMOB'].name, get_all_securities().display_name['DEMOA'])"), start=date(2021, 1, 5), end=date(2021, 1, 8))
+    assert [x[2] for x in r.logs] == ["DEMOA DEMOA DEMOB DEMOA"] + ["原名 原名 DEMOB DEMOA", "原名 原名 DEMOB 原名", "ST原名 ST原名 DEMOB 原名"]  # 名单默认是昨天的
     c.close()
 
 
