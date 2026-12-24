@@ -25,6 +25,9 @@ def notes(res: Result, market: Market) -> list[str]:
     if first:
         out.append(first)
     out += market.warnings
+    exdiv = sum(t.status == "adjust" and t.reason.startswith("除权") for t in res.trades)
+    if exdiv:
+        out.append(f"持有期间有 {exdiv} 次除权：分红和送股都折成股数，没有扣红利税")
     if market.period != "1d":
         out.append("分钟线：信号在这一分钟收盘后发出，下一分钟开盘成交；下一分钟没有人成交时，单子作废")
     for code, spec in market.specs.items():

@@ -45,11 +45,19 @@ def test_not_enough_for_one_lot_says_how_much_and_that_amount_works(con, code, t
 def test_limit_notes_per_kind(con):
     def text(code):
         m, res = run(con, code)
-        return "\n".join(notes.notes(res, m))
+        return "\n".join(x for x in notes.notes(res, m) if "除权" not in x)
     assert text("DEMOETF") == "ETF 未判断涨跌停成交限制"
     assert "估算" in text("DEMOCB") and "2022-08-01" in text("DEMOCB")
     assert "估算" in text("DEMOF") and "保证金按 12%" in text("DEMOF")
     assert text("DEMOA") == ""  # 数据里有涨跌停价，不用说明
+
+
+def test_dividend_note_only_when_held_through(con):
+    m, res = run(con, "DEMOA", "buy_hold")
+    n = sum(t.status == "adjust" for t in res.trades)
+    assert n and f"持有期间有 {n} 次除权" in "\n".join(notes.notes(res, m))
+    res.trades = [t for t in res.trades if t.status != "adjust"]
+    assert "除权" not in "\n".join(notes.notes(res, m))
 
 
 def test_stock_days_without_limit_prices_are_counted(con):
@@ -58,9 +66,9 @@ def test_stock_days_without_limit_prices_are_counted(con):
     for d in days:
         m.bars["DEMOA"][d] = replace(m.bars["DEMOA"][d], up_limit=None, down_limit=None)
     m, res = run(con, "DEMOA", m=m)
-    assert notes.notes(res, m)[0].startswith("有 3 个交易日的数据没有涨跌停价")
+    assert any(x.startswith("有 3 个交易日的数据没有涨跌停价") for x in notes.notes(res, m))
     _, early = run(con, "DEMOA", m=m, end=days[0].replace(day=1))
-    assert notes.notes(early, m) == []  # 只算回测时间段里的
+    assert not any("涨跌停" in x for x in notes.notes(early, m))  # 只算回测时间段里的
 
 
 def test_health_uses_same_lots_for_hold(con):
