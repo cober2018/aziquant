@@ -193,7 +193,7 @@ def test_import_preview_export_delete(start, packs, tmp_path):
         assert c.send("POST", "/api/table/delete", {"table": bad})[0] == 404
     for i in range(2):  # 不覆盖以前导出的
         job = c.wait(c.ok("POST", "/api/table/export", {"table": "daily"}))
-        lines = (tmp_path / "downloads" / job["result"]["file"]).read_text().splitlines()
+        lines = (tmp_path / "downloads" / job["result"]["file"]).read_text(encoding="utf-8-sig").splitlines()
         assert len(lines) == t["rows"] + 1 and "_ver" not in lines[0]
     assert len(list((tmp_path / "downloads").iterdir())) == 2
     c.ok("POST", "/api/table/delete", {"table": "daily"})
@@ -345,7 +345,7 @@ def test_broken_record_does_not_hide_others(start):
     c = start()
     x = c.ok("POST", "/api/backtest", {**RULE, "sample": True})
     c.ok("POST", "/api/records/save", {"id": x["id"]})
-    (c.app.records_dir / f"{'a' * 32}.json").write_text("{坏了")
+    (c.app.records_dir / f"{'a' * 32}.json").write_text("{坏了", encoding="utf-8")
     got = c.ok("GET", "/api/records")
     assert len(got["records"]) == 1 and got["bad"] == 1
 
