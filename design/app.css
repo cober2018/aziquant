@@ -439,10 +439,17 @@ dialog[open] { animation: dlg-in 200ms var(--ease-out); }
 .mini thead th { color: var(--text-3); font-weight: 550; }
 .mini tbody tr:last-child td, .mini tbody tr:last-child th { border-bottom: 0; }
 
+.demo-bar { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3) var(--panel-pad); margin-bottom: var(--s-4); background: var(--primary-soft); border: 1px solid var(--primary); border-radius: var(--r-3); }
+.demo-bar > div { flex: 1; min-width: 0; }
+.demo-bar p { font-size: var(--fs-sm); color: var(--text-2); margin-top: 2px; }
+.demo-bar .btn { flex: none; }
+
 .trades { margin-top: var(--s-4); }
 .trades-b { display: grid; grid-template-columns: minmax(0, 1fr) 290px; }
 .price-area { padding: var(--s-2) var(--panel-pad) var(--s-3); min-width: 0; border-right: 1px solid var(--border); }
 .plot { position: relative; }
+.px-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-bottom: var(--s-2); }
+.px-tools .seg:nth-child(2) { margin-right: auto; }
 .mk-btn { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; padding: 0; border: 0; background: transparent; cursor: pointer; display: grid; place-items: center; border-radius: 50%; }
 .mk-btn svg { width: 14px; height: 14px; overflow: visible; }
 .mk-btn:hover svg, .mk-btn[aria-pressed="true"] svg { transform: scale(1.3); }

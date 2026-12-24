@@ -143,6 +143,6 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
         st, text = NA, "原结果没赚钱，这项不用看。"
     else:
         st = PASS if dbl.total_return > 0 else FAIL
-        text = f"佣金、印花税、滑点都翻倍后，总收益从 {_pct(s.total_return)} 变成 {_pct(dbl.total_return)}。"
+        text = f"佣金{'、印花税' if spec.stamp else ''}、滑点都翻倍后，总收益从 {_pct(s.total_return)} 变成 {_pct(dbl.total_return)}。"
     items.append(Item("costs", "交易成本翻倍，还剩多少", st, text, {"doubled": dbl.total_return}))
     return Health(ok, items)

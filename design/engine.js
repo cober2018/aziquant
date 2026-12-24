@@ -51,6 +51,26 @@
     }
     return S;
   }
+  // 1 分钟示例：5 个交易日，每天 240 根
+  function makeMinute(o) {
+    const rand = rng(o.seed), R = (x) => +roundTo(x, o.tick).toFixed(4);
+    const S = { name: o.name, kind: o.kind, limit: o.limit, tick: o.tick, lot: 1, mult: o.mult, minute: true,
+      dates: [], open: [], high: [], low: [], close: [], vol: [], susp: [] };
+    let p = o.start, drift = 0;
+    o.days.forEach((d) => {
+      for (let k = 0; k < 240; k++) {
+        const t = k < 120 ? 571 + k : 661 + k; // 09:31 到 11:30，13:01 到 15:00
+        drift = drift * 0.97 + (rand() - 0.5) * 0.00016;
+        const op = R(p * (1 + (rand() - 0.5) * 0.0002)), c = R(p * (1 + drift + (rand() + rand() - 1) * 0.0005));
+        S.dates.push(d + ' ' + pad(Math.floor(t / 60)) + ':' + pad(t % 60));
+        S.open.push(op); S.close.push(c);
+        S.high.push(R(Math.max(op, c) * (1 + rand() * 0.0003))); S.low.push(R(Math.min(op, c) * (1 - rand() * 0.0003)));
+        S.vol.push(Math.round(100 + rand() * 400)); S.susp.push(false);
+        p = c;
+      }
+    });
+    return S;
+  }
   function setLimitUp(s, i) {
     const lim = +roundTo(s.close[i - 1] * (1 + s.limit), s.tick).toFixed(4);
     s.open[i] = s.high[i] = s.low[i] = s.close[i] = lim;
@@ -97,7 +117,8 @@
     const a = D0.dates.indexOf('2023-01-03'), b = D0.dates.indexOf('2025-06-30') + 1;
     const D = Object.assign({}, D0);
     ['dates', 'open', 'high', 'low', 'close', 'vol', 'susp'].forEach((k) => (D[k] = D0[k].slice(a, b)));
-    const all = [A, B, C, D, E, CB, F, I];
+    const FM = makeMinute({ name: '示例股指期货（1 分钟）', kind: '股指期货', seed: 91, start: F.close[F.close.length - 6], limit: 0.1, tick: 0.2, mult: 300, days: F.dates.slice(-5) });
+    const all = [A, B, C, D, E, CB, F, FM, I];
     const byName = {}; all.forEach((s) => (byName[s.name] = s));
     return { all, byName };
   }
@@ -335,7 +356,7 @@
     out.push({
       key: 'bh', title: '跑赢一直拿着不动了吗',
       state: self ? 'na' : res.ret >= bh.ret ? 'pass' : 'fail',
-      text: self ? '这条规则本身就是一直拿着不动，没有可比的。' : '总收益：这条规则 ' + pct(res.ret, true) + '，一直拿着 ' + pct(bh.ret, true) + '。',
+      text: self ? '这条规则本身就是一直拿着不动，没有可比的。' : '总收益：这条规则 ' + pct(res.ret, true) + '，一直拿着 ' + pct(bh.ret, true) + '。' + (fut ? '两边都是 1 手。' : ''),
       rows: self ? null : [['总收益', pct(res.ret, true), pct(bh.ret, true)], ['最多从高点回落', pct(res.dd), pct(bh.dd)]],
       how: (fut ? '股指期货的对照是：第一天开盘同样做多 1 手主力连续合约，合约价值不超过本金，一直拿到最后。' : '同一标的、同一段时间、同样的本金和费用，第一天开盘买入，一直拿到最后。') +
         '比总收益：规则的总收益不低于它，算通过。最多回落一起列出来，方便对比，不参与判断。',
@@ -387,7 +408,7 @@
     out.push({ key: 'fee', title: '交易成本翻倍，还剩多少',
       state: !made ? 'na' : r5.ret > 0 ? 'pass' : 'fail',
       text: !made ? '原来的结果没有赚钱，这一项没法算。' : '成本翻倍后总收益 ' + pct(r5.ret, true) + '（原来 ' + pct(res.ret, true) + '）。',
-      how: '佣金比例、最低佣金、印花税和滑点全部翻倍，重跑。仍然赚钱，算通过。原结果没赚钱，算不适用。' });
+      how: (f0.stamp ? '佣金比例、最低佣金、印花税和滑点' : '佣金比例、最低佣金和滑点') + '全部翻倍，重跑。仍然赚钱，算通过。原结果没赚钱，算不适用。' });
     const checkable = out.filter((c) => c.state === 'pass' || c.state === 'fail');
     return { items: out, made, n: checkable.length, passed: checkable.filter((c) => c.state === 'pass').length };
   }

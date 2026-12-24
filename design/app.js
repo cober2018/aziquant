@@ -11,11 +11,15 @@
   const nf2 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const nf3 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   const pct = ZS.pct, money = ZS.money;
-  const ym = (d) => d.slice(0, 7);
+  const ym = (d) => (d.length > 10 ? d.slice(5) : d.slice(0, 7));
   const SAMPLE = '<span class="tag sample" title="页面上的名称和数字都是编出来的">示例数据</span>';
+  const feeWord = (s) => (s.kind === '股票' ? '佣金和印花税' : '佣金');
+  // 分钟线上，规则里的「天」就是「分钟」
+  const unitWord = (t, s) => (s.minute ? t.replace(/(\d+) 日线/g, '$1 分钟均线').replace(/(\d+) [日天]/g, '$1 分钟') : t);
   const yuan = (v) => (v >= 10000 ? Math.ceil(v / 10000) + ' 万元' : nf.format(v) + ' 元');
   const isFut = (s) => s.kind === '股指期货';
   const MOD = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const GO_HINT = '大约 1 秒。跑完会自动打开「看结果」。也可以按 <kbd>' + MOD + '</kbd> + <kbd>回车</kbd>。';
   const GLOSS = {
     'ETF': 'ETF：像股票一样在交易所买卖的基金。',
     '可转债': '可转债：一种债券，以后可以换成公司的股票。',
@@ -27,6 +31,7 @@
   // ---------- 状态 ----------
   const params = new URLSearchParams(location.search);
   const firstRun = params.get('state') === 'empty';
+  const minuteDemo = params.get('state') === 'minute'; // 1 分钟回测的结果页示意
   const S = {
     key: firstRun ? null : { tail: '3F2A' },
     tables: firstRun ? [] : defaultTables(),
@@ -34,7 +39,9 @@
     preview: null,
     rule: defaultRule(),
     result: null,
-    markerYear: null,
+    win: null,
+    chart: 'k',
+    demo: false,
     sel: null,
     records: [],
     picked: [],
@@ -87,10 +94,17 @@
     const cfg = cfgOf(rule);
     const res = ZS.run(cfg);
     const hc = ZS.health(cfg, res);
+    if (cfg.series.minute) { // 分钟示例只有几天，分不了两半
+      const h = hc.items.find((c) => c.key === 'half');
+      h.state = 'few'; h.text = '这段时间只有 5 个交易日，不到 2 年，算不出可靠的结论。';
+      const ok = hc.items.filter((c) => c.state === 'pass' || c.state === 'fail');
+      hc.n = ok.length; hc.passed = ok.filter((c) => c.state === 'pass').length;
+    }
     const slip = res.trades.reduce((a, t) => a + Math.abs(t.px - t.raw) * t.q, 0);
     return { rule: JSON.parse(JSON.stringify(rule)), cfg, res, hc, slip, bh: hc.items[0].bh || ZS.buyHoldRun(cfg) };
   }
-  function ruleShort(rule) {
+  function ruleShort(rule) { return unitWord(ruleText(rule), DATA.byName[rule.series]); }
+  function ruleText(rule) {
     const p = rule.params[rule.template];
     const d = {
       maCross: p.fast + ' 日和 ' + p.slow + ' 日，最多拿 ' + p.hold + ' 天',
@@ -131,7 +145,7 @@
         { k: 'up', unit: '%', tip: '和上一次成交价比，收盘价涨了这么多，就卖掉最早买的那一份。', min: 1, max: 50 }, '卖一份，最多',
         { k: 'max', tip: '本金平均分成这么多份。份数越多，每份越少。', min: 2, max: 50 }, '份。'],
       dca: ['每', { k: 'every', tip: '隔多少个交易日买一次。大约 20 个交易日是一个月。', min: 1, max: 250 }, '个交易日买入',
-        { k: 'money', unit: '元', tip: '每次花多少钱。按一手取整，不够一手的钱留着。', min: 100, max: 1000000 }, '，一直不卖。'],
+        { k: 'money', unit: '元', tip: '每次花多少钱。按一手取整，不够一手的钱留着。', min: 100, max: 10000000 }, '，一直不卖。'],
       breakout: ['收盘价比前', { k: 'high', tip: '和前面多少天的收盘价比。今天比它们都高，就' + w.buy + '。', min: 2, max: 250 }, '天都高时' + w.buy + '，比前',
         { k: 'low', tip: '和前面多少天的收盘价比。今天比它们都低，就' + w.sell + '。', min: 2, max: 250 }, '天都低时' + w.sell + '。'],
       aboveMa: ['收盘价在', { k: 'w', tip: '多少天收盘价的平均。天数越多，线越平。', min: 2, max: 250 }, '日均线上方时拿着，跌到下方就' + w.sell + '。'],
@@ -264,7 +278,7 @@
 
   function renderData() {
     const has = S.tables.length > 0;
-    head('数据', has ? '这里的表会用在搭规则和看结果里。表格内容只存在这台电脑上。' : '第一步：把数据放进来。之后的规则和结果都用这里的数据。',
+    head('数据', has ? '这里的表会用在搭规则和看结果里。表格内容只存在这台电脑上。' : '第一次用，先看一个例子，再放自己的数据。',
       has ? '<a class="btn primary" href="#/rules">数据好了，去搭规则 ' + ic('arrow') + '</a>' : '');
     const left = has ? dropSmall() + tablesPanel() : dropBig();
     $('#content').innerHTML = '<div class="data-grid"><div class="col">' + left + '</div><div class="col">' + keyPanel() + '</div></div>';
@@ -280,10 +294,10 @@
   function dropBig() {
     return '<div class="drop big" id="drop">' +
       '<div class="ico" aria-hidden="true">' + ic('upload') + '</div>' +
-      '<div class="txt"><strong>还没有数据。先放一份进来</strong><p>第一次用，点「用示例数据包」就能直接往下走。</p><p>也可以把我们的数据包（.zip）或自己的 CSV、Excel 拖到这里。</p></div>' +
-      '<div class="acts"><button class="btn primary lg" type="button" data-act="sample">用示例数据包</button>' +
+      '<div class="txt"><strong>先看一个例子，再换成你的数据</strong><p>点一下，软件用自带的示例数据跑完一条规则，直接给你看结果。</p><p>已经有数据了？把我们的数据包（.zip）或自己的 CSV、Excel 拖到这里。</p></div>' +
+      '<div class="acts"><button class="btn primary lg" type="button" data-act="demo">先看一个现成例子</button>' +
       '<button class="btn lg" type="button" data-act="pick">' + ic('file') + '选择文件…</button></div>' +
-      '<p class="flow" aria-label="接下来的步骤"><b>1 放数据</b>' + ic('chev') + '<span>2 搭规则</span>' + ic('chev') + '<span>3 看结果</span></p></div>';
+      '<p class="flow" aria-label="接下来的步骤"><b>1 看例子</b>' + ic('chev') + '<span>2 换成你的数据</span>' + ic('chev') + '<span>3 搭自己的规则</span></p></div>';
   }
   function tablesPanel() {
     const rows = S.tables.map((t) => {
@@ -364,6 +378,10 @@
     c.onclick = (e) => {
       const b = e.target.closest('button'); if (!b) return;
       const a = b.dataset.act;
+      if (a === 'demo') {
+        S.tables = defaultTables().slice(0, 4); S.rule = defaultRule(); S.result = compute(S.rule); S.sel = null; S.demo = true;
+        location.hash = '#/results'; return;
+      }
       if (a === 'sample') { S.tables = defaultTables().slice(0, 4); toast('示例数据包已导入：4 张表。下一步去搭规则。'); render(); return; }
       if (a === 'pick') { $('#file-in').click(); return; }
       if (a === 'minute') { openMinutes(); return; }
@@ -475,9 +493,8 @@
       '<b>合约乘数</b>：价格每变 1 点，1 手赚或亏 ' + s.mult + ' 元。开始那天价格约 ' + nf.format(s.open[s.dates.indexOf(R.from)]) + ' 点，1 手的合约价值约 ' + nf.format(lot) + ' 元。<br>' +
       '<b>保证金</b>：真实交易时只要先交合约价值的一部分（示意按 12%，约 ' + nf.format(lot * 0.12) + ' 元），涨跌对本金的影响会放大好几倍。这里按全额算、不放大，方便和一直拿着比较。<br>' +
       '<b>做多 / 做空</b>：做多是价格涨了赚钱；做空是价格跌了赚钱，涨了亏钱。</div>' : '';
-    const capShort = R.capital < lot, capStep = fut ? 100000 : 1000, capNeed = Math.ceil(lot * 1.01 / capStep) * capStep;
     const f = R.fees, kindFee = ZS.FEES[s.kind];
-    const stamp = kindFee.stamp ? '卖出时收 ' + (kindFee.stamp * 100).toFixed(2) + '%' : '不收';
+    const stamp = '卖出时收 ' + (kindFee.stamp * 100).toFixed(2) + '%';
     const slipField = fut
       ? '<label class="field">滑点<span class="unit-in"><input type="number" name="ticks" min="0" max="10" step="1" value="' + f.ticks + '" inputmode="numeric"> 跳</span><small>1 跳是最小的价格变动，这里是 ' + s.tick + ' 点，1 手 ' + nf.format(s.tick * s.mult) + ' 元。开仓、平仓都按差 ' + f.ticks + ' 跳算。</small></label>'
       : '<label class="field">滑点<span class="unit-in"><input type="number" name="slip" min="0" max="5" step="0.05" value="' + f.slip + '" inputmode="decimal"> %</span><small>真实成交价常比看到的价格差一点。买按高一点、卖按低一点算。</small></label>';
@@ -492,16 +509,15 @@
       '<label class="field">买卖哪一只（也叫「标的」）<select name="series" id="f-series">' + seriesOptions() + '</select><small>列表来自数据页导入的表。指数不能直接买卖，所以不在这里。' + (GLOSS[s.kind] ? GLOSS[s.kind] : '') + '</small></label>' +
       '<div class="field"><span id="date-l">时间段</span><div class="date-row" role="group" aria-labelledby="date-l"><input type="date" name="from" aria-label="开始日期" value="' + R.from + '" min="' + s.dates[0] + '" max="' + s.dates[s.dates.length - 1] + '"><span class="faint">到</span><input type="date" name="to" aria-label="结束日期" value="' + R.to + '" min="' + s.dates[0] + '" max="' + s.dates[s.dates.length - 1] + '"></div>' +
       '<div class="chips"><button type="button" class="btn sm" data-range="all">全部</button><button type="button" class="btn sm" data-range="3">最近 3 年</button><button type="button" class="btn sm" data-range="1">最近 1 年</button></div><div id="date-err"></div></div>' +
-      '<label class="field">本金<span class="unit-in"><input type="number" name="capital" min="1000" step="1000" value="' + R.capital + '" inputmode="numeric"' + (capShort ? ' aria-invalid="true" aria-describedby="cap-err"' : '') + '> 元</span>' +
-      (capShort ? '<span class="err" id="cap-err" style="margin:4px 0 0">' + ic('alert') + '<span>1 手约需 ' + yuan(lot) + '，请把本金调到 ' + yuan(capNeed) + '以上。<button type="button" class="btn link" data-cap="' + capNeed + '">改成 ' + yuan(capNeed) + '</button></span></span>' : '<small>开始时手里有多少钱。' + (fut ? '期指每次开 1 手，合约价值不超过本金。' : '') + '</small>') + '</label>' +
+      '<label class="field">本金<span class="unit-in"><input type="number" name="capital" min="1000" step="1000" value="' + R.capital + '" inputmode="numeric"> 元</span><span id="cap-note"></span>' + '</label>' +
       (fut ? '<div class="field"><span id="side-l">方向</span><div class="seg" role="group" aria-labelledby="side-l"><button type="button" data-side="long" aria-pressed="' + (R.side === 'long') + '">做多</button><button type="button" data-side="short" aria-pressed="' + (R.side === 'short') + '">做空</button></div></div>' + futBox : '') +
       '<div class="wide" id="fees"><h3 class="small" style="margin-bottom:6px">交易成本 <span class="faint xs" style="font-weight:400">每次买卖都要付。默认值是常见水平，可以改成自己账户的。</span></h3><div class="fees">' +
       '<label class="field">佣金率<span class="unit-in">万分之 <input type="number" name="rate" min="0" max="30" step="0.1" value="' + f.rate + '" inputmode="decimal"></span><small>交给券商的钱，按成交金额算。万分之 ' + f.rate + ' 就是 1 万元收 ' + f.rate + ' 元。</small></label>' +
       '<label class="field">最低佣金<span class="unit-in"><input type="number" name="min" min="0" max="50" step="1" value="' + f.min + '" inputmode="numeric"> 元</span><small>一次买卖再小，佣金也至少收这么多。</small></label>' +
-      '<div class="field">印花税<span class="unit-in" style="height:32px;color:var(--text)">' + stamp + '</span><small>按国家规定收，这里不能改。</small></div>' + slipField +
+      (kindFee.stamp ? '<div class="field">印花税<span class="unit-in" style="height:32px;color:var(--text)">' + stamp + '</span><small>按国家规定收，这里不能改。</small></div>' : '') + slipField +
       '</div></div></div></div></section></div>' +
       '<aside class="rail" aria-label="开始回测"><div class="panel"><div class="panel-h"><h2 class="grow">准备好了就开始</h2></div><div class="panel-b summary"><dl id="sum"></dl></div>' +
-      '<div class="panel-b go" style="border-top:1px solid var(--border)"><button class="btn primary lg" type="button" id="go" title="快捷键 ' + MOD + ' + 回车">开始回测</button><p class="xs faint" id="go-hint">大约 1 秒。跑完会自动打开「看结果」。也可以按 <kbd>' + MOD + '</kbd> + <kbd>回车</kbd>。</p></div></div>' +
+      '<div class="panel-b go" style="border-top:1px solid var(--border)"><button class="btn primary lg" type="button" id="go" title="快捷键 ' + MOD + ' + 回车">开始回测</button><p class="xs faint" id="go-hint">' + GO_HINT + '</p></div></div>' +
       '<p class="xs faint" style="padding:0 4px">回测只用过去的数据，算的是「当时如果这样做会怎样」。</p></aside></div>';
     $('#content').innerHTML = content;
     updateSummary(); validateRule(false);
@@ -518,6 +534,23 @@
       return '<span class="blank">' + ctl + (x.unit ? '<span>' + x.unit + '</span>' : '') + '<span class="tip" role="tooltip" id="' + tid + '">' + esc(x.tip) + '</span></span>';
     }).join('');
   }
+  // 本金、网格每份、定投每次的钱够不够 1 手。不够就写明要多少，也不让开跑
+  function moneyIssue(R) {
+    const s = DATA.byName[R.series], p = R.params[R.template], i = s.dates.indexOf(R.from);
+    if (i < 0) return null;
+    const lot = ZS.lotCost(s, i), step = isFut(s) ? 100000 : 1000;
+    const up = (v) => Math.ceil(v * 1.01 / step) * step;
+    if (R.template === 'grid' && R.capital / p.max < lot) {
+      const need = up(lot * p.max);
+      return { cap: need, msg: '本金分成 ' + p.max + ' 份，每份约 ' + yuan(R.capital / p.max) + '，不够 1 手（约 ' + yuan(lot) + '）。本金需要约 ' + yuan(need) + '，或者把份数改少。' };
+    }
+    if (R.template === 'dca' && p.money < lot) {
+      const need = up(lot);
+      return { money: need, msg: '每次买 ' + yuan(p.money) + '，不够 1 手（约 ' + yuan(lot) + '）。每次需要约 ' + yuan(need) + '。' };
+    }
+    if (R.capital < lot) return { cap: up(lot), msg: '1 手约需 ' + yuan(lot) + '，请把本金调到 ' + yuan(up(lot)) + '以上。' };
+    return null;
+  }
   function validateRule(focus) {
     const R = S.rule, t = ZS.TEMPLATES[R.template], p = R.params[R.template];
     let err = null;
@@ -530,14 +563,19 @@
       box.innerHTML = '<p class="err" role="alert">' + ic('alert') + '<span>' + esc(err.msg) + '</span></p>';
       if (focus && el) el.focus();
     } else box.innerHTML = '';
-    const s = DATA.byName[R.series];
-    const capErr = R.capital < ZS.lotCost(s, s.dates.indexOf(R.from));
+    const mi = err ? null : moneyIssue(R);
+    const fix = mi && (mi.cap ? '<button type="button" class="btn link" data-cap="' + mi.cap + '">本金改成 ' + yuan(mi.cap) + '</button>' : '<button type="button" class="btn link" data-money="' + mi.money + '">每次改成 ' + yuan(mi.money) + '</button>');
+    if (mi) box.innerHTML = '<p class="err" role="alert" id="cap-err">' + ic('alert') + '<span>' + mi.msg + ' ' + fix + '</span></p>';
+    const capIn = $('input[name="capital"]');
+    if (mi && mi.cap) { capIn.setAttribute('aria-invalid', 'true'); capIn.setAttribute('aria-describedby', 'cap-err'); } else { capIn.removeAttribute('aria-invalid'); capIn.removeAttribute('aria-describedby'); }
+    $('#cap-note').innerHTML = mi && mi.cap ? '<span class="err" style="margin:4px 0 0">' + ic('alert') + '<span>不够 1 手。' + fix + '</span></span>' : '<small>开始时手里有多少钱。' + (isFut(DATA.byName[R.series]) ? '期指每次开 1 手，合约价值不超过本金。' : '') + '</small>';
+    $('#go').disabled = !!mi;
+    $('#go-hint').innerHTML = mi ? '钱不够 1 手，现在跑会一笔都不成交。先按左边的提示改一下。' : GO_HINT;
     const dateErr = !(R.from < R.to) ? '开始日期要早于结束日期。' : null;
     $('#date-err').innerHTML = dateErr ? '<p class="err" role="alert" style="margin:6px 0 0">' + ic('alert') + '<span>' + dateErr + '</span></p>' : '';
     $$('.date-row input').forEach((i) => (dateErr ? i.setAttribute('aria-invalid', 'true') : i.removeAttribute('aria-invalid')));
     if (focus && !err && dateErr) $('input[name="from"]').focus();
-    else if (focus && !err && capErr) $('input[name="capital"]').focus();
-    return !err && !capErr && !dateErr;
+    return !err && !mi && !dateErr;
   }
   function updateSummary() {
     const R = S.rule, s = DATA.byName[R.series];
@@ -561,6 +599,7 @@
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.tpl) { R.template = b.dataset.tpl; renderRules(); $('[data-tpl="' + R.template + '"]').focus(); return; }
       if (b.dataset.side) { R.side = b.dataset.side; renderRules(); $('[data-side="' + R.side + '"]').focus(); return; }
+      if (b.dataset.money) { R.params.dca.money = +b.dataset.money; if (R.capital < R.params.dca.money) R.capital = R.params.dca.money; renderRules(); $('#b-money').focus(); return; }
       if (b.dataset.cap) { R.capital = +b.dataset.cap; renderRules(); $('input[name="capital"]').focus(); return; }
       if (b.dataset.range) {
         const s = DATA.byName[R.series], last = s.dates[s.dates.length - 1];
@@ -591,7 +630,7 @@
         if (t.tagName === 'INPUT') t.style.setProperty('--ch', Math.max(1, t.value.length));
         validateRule(false); updateSummary(); return;
       }
-      if (t.name === 'capital') { R.capital = +t.value || 0; updateSummary(); return; }
+      if (t.name === 'capital') { R.capital = +t.value || 0; validateRule(false); updateSummary(); return; }
       if (['rate', 'min', 'slip', 'ticks'].includes(t.name)) { R.fees[t.name] = +t.value || 0; updateSummary(); return; }
     };
     c.onchange = (e) => {
@@ -603,20 +642,19 @@
         renderRules(); $('#f-series').focus(); return;
       }
       if (t.name === 'from' || t.name === 'to') { const s = DATA.byName[R.series]; R[t.name] = snapDate(s, t.value, t.name === 'from'); renderRules(); $('input[name="' + t.name + '"]').focus(); return; }
-      if (t.name === 'capital') { renderRules(); $('input[name="capital"]').focus(); }
     };
   }
   function runBacktest(btn) {
     if (!validateRule(true)) return;
     btn.disabled = true; btn.textContent = '正在回测…'; $('#go-hint').textContent = '正在用过去的数据一天一天地算…';
     setTimeout(() => {
-      S.result = compute(S.rule); S.sel = null; S.markerYear = null;
+      S.result = compute(S.rule); S.sel = null; S.demo = false;
       location.hash = '#/results';
     }, 350);
   }
   function needData(where) {
     head(NAMES[route()], '这一步要用到数据。', '');
-    $('#content').innerHTML = '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">还没有数据，' + where + '这一步没法开始。</p><p style="margin:8px 0 16px">先去数据页放一份数据进来。第一次用，选「用示例数据包」就行。</p><a class="btn primary" href="#/data">去数据页</a></div>';
+    $('#content').innerHTML = '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">还没有数据，' + where + '这一步没法开始。</p><p style="margin:8px 0 16px">先去数据页放一份数据进来。第一次用，点「先看一个现成例子」就行。</p><a class="btn primary" href="#/data">去数据页</a></div>';
   }
 
   // ---------- 图表 ----------
@@ -628,6 +666,7 @@
     return { a, b, ticks };
   }
   // 通用折线图。series: [{vals, color, dash, label, w}]，dates 与 vals 对齐
+  // o.candles：画 K 线；o.xl(日期, 上一个日期)：自己决定横轴写什么
   function lineChart(o) {
     const W = o.w, H = o.h, L = o.padL || 52, Rt = o.padR || 92, T = 10, B = 24;
     const n = o.dates.length;
@@ -642,7 +681,10 @@
     // x 轴：每年或每月一格
     let lastKey = '';
     const byMonth = n < 300;
-    o.dates.forEach((d, i) => {
+    if (o.xl) {
+      const ls = o.dates.map((d, i) => ({ x: x(i), t: o.xl(d, o.dates[i - 1]) })).filter((l) => l.t);
+      ls.filter((l, k) => !ls[k + 1] || ls[k + 1].x - l.x > 44).forEach((l) => { g += '<line class="grid-l" x1="' + l.x.toFixed(1) + '" x2="' + l.x.toFixed(1) + '" y1="' + (H - B) + '" y2="' + (H - B + 4) + '"/><text x="' + (l.x + 2).toFixed(1) + '" y="' + (H - 6) + '">' + l.t + '</text>'; });
+    } else o.dates.forEach((d, i) => {
       const k = byMonth ? d.slice(0, 7) : d.slice(0, 4);
       if (k !== lastKey) { lastKey = k; if (byMonth && +d.slice(5, 7) % 2 === 0) return; g += '<line class="grid-l" x1="' + x(i).toFixed(1) + '" x2="' + x(i).toFixed(1) + '" y1="' + (H - B) + '" y2="' + (H - B + 4) + '"/><text x="' + (x(i) + 2).toFixed(1) + '" y="' + (H - 6) + '">' + (byMonth ? +d.slice(5, 7) + ' 月' : d.slice(0, 4)) + '</text>'; }
     });
@@ -653,6 +695,15 @@
         '<text x="' + ((x0 + x1) / 2).toFixed(1) + '" y="' + (T + 13) + '" text-anchor="middle" class="lbl-2 band-l">' + o.band.label + '</text>';
     }
     if (o.base != null) g += '<line x1="' + L + '" x2="' + (W - Rt) + '" y1="' + y(o.base).toFixed(1) + '" y2="' + y(o.base).toFixed(1) + '" stroke="var(--border-strong)" stroke-dasharray="1 3"/>';
+    if (o.candles) {
+      const bw = Math.max(1.2, Math.min(11, (W - L - Rt) / n * 0.68));
+      o.candles.forEach((c, i) => {
+        const cx = x(i).toFixed(1);
+        if (c.susp) { g += '<line x1="' + (x(i) - bw / 2).toFixed(1) + '" x2="' + (x(i) + bw / 2).toFixed(1) + '" y1="' + y(c.c).toFixed(1) + '" y2="' + y(c.c).toFixed(1) + '" stroke="var(--text-3)"/>'; return; }
+        const up = c.c >= c.o, col = up ? 'var(--up)' : 'var(--down)', t = y(Math.max(c.o, c.c)), h = Math.max(1, y(Math.min(c.o, c.c)) - t);
+        g += '<line x1="' + cx + '" x2="' + cx + '" y1="' + y(c.h).toFixed(1) + '" y2="' + y(c.l).toFixed(1) + '" stroke="' + col + '"/><rect x="' + (x(i) - bw / 2).toFixed(1) + '" y="' + t.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" fill="' + (up ? 'var(--surface)' : col) + '" stroke="' + col + '"/>';
+      });
+    }
     const ends = [];
     o.series.forEach((s) => {
       let d = '', pen = false;
@@ -718,21 +769,22 @@
     const sideWord = isFut(s) ? (R.side === 'short' ? '，做空' : '，做多') : '';
     head('看结果', esc(ruleShort(R)) + ' · ' + esc(s.name) + sideWord + ' · ' + R.from + ' 到 ' + R.to + ' · 本金 ' + nf.format(R.capital) + ' 元',
       '<a class="btn" href="#/rules">' + ic('back') + '改规则</a>' +
-      (saved ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn primary" type="button" id="save" title="快捷键 ' + MOD + ' + S">' + ic('save') + '存到我的记录</button>'));
+      (saved ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn' + (S.demo ? '' : ' primary') + '" type="button" id="save" title="快捷键 ' + MOD + ' + S">' + ic('save') + '存到我的记录</button>'));
     const buys = res.trades.filter((t) => t.side === 'buy').length, sells = res.trades.length - buys;
     const dd = res.dd ? '最多从高点回落 ' + pct(res.dd) + '，发生在 ' + ym(s.dates[res.ddFrom]) + ' 到 ' + ym(s.dates[res.ddTo]) + '。' : '一直没有从高点回落过。';
     const figs =
       fig('总收益', pct(res.ret, true), '<span class="nw">' + nf.format(R.capital) + ' 元</span>最后变成 <span class="nw">' + nf.format(res.final) + ' 元</span>' + (res.holdingAtEnd ? '（最后一天还拿着，按收盘价算）' : '') + '。') +
-      fig('一直拿着不动', pct(bh.ret, true), '同样的本金，第一天开盘买入，一直拿到最后。') +
-      fig('平均每年', pct(res.annual, true), '也叫「年化」：如果每年都按同样的速度涨跌，平均一年是这么多。') +
+      fig('一直拿着不动', pct(bh.ret, true), isFut(s) ? '同样 1 手，第一天开盘做多，一直拿到最后。' : '同样的本金，第一天开盘买入，一直拿到最后。') +
+      fig('平均每年', s.minute ? '—' : pct(res.annual, true), s.minute ? '只有 5 个交易日，太短，不折算成每年。' : '也叫「年化」：如果每年都按同样的速度涨跌，平均一年是这么多。') +
       fig('最多从高点回落', pct(res.dd), res.dd ? '从最高的 <span class="nw">' + nf.format(res.equity[res.ddFrom - res.from]) + ' 元</span>跌到 <span class="nw">' + nf.format(res.equity[res.ddTo - res.from]) + ' 元</span>，发生在 <span class="nw">' + ym(s.dates[res.ddFrom]) + ' 到 ' + ym(s.dates[res.ddTo]) + '</span>。' : dd) +
       fig('买卖次数', res.trades.length + '<small>次</small>', (isFut(s) ? '开仓 ' + buys + ' 次，平仓 ' : '买 ' + buys + ' 次，卖 ') + sells + ' 次，配成 ' + res.completed + ' 笔完整买卖。') +
-      fig('交易成本', nf.format(res.fees + X.slip) + '<small>元</small>', '佣金和印花税 <span class="nw">' + nf.format(res.fees) + ' 元</span>，滑点约 <span class="nw">' + nf.format(X.slip) + ' 元</span>。');
+      fig('交易成本', nf.format(res.fees + X.slip) + '<small>元</small>', feeWord(s) + ' <span class="nw">' + nf.format(res.fees) + ' 元</span>，滑点约 <span class="nw">' + nf.format(X.slip) + ' 元</span>。');
     const eq = lineChart({ id: 'eq', w: 720, h: 300, dates: s.dates.slice(res.from, res.to + 1), label: '资金变化：这条规则和一直拿着不动（示例）',
       series: [
         { vals: bh.equity, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: '一直拿着', sub: pct(bh.ret, true) },
         { vals: res.equity, color: 'var(--series-1)', w: 2, label: '这条规则', sub: pct(res.ret, true) },
       ],
+      xl: s.minute ? (d, p) => (p && p.slice(0, 10) === d.slice(0, 10) ? '' : d.slice(5, 10)) : null,
       base: R.capital,
       band: res.dd > 0.02 ? { from: res.ddFrom - res.from, to: res.ddTo - res.from, label: '最多回落 ' + pct(res.dd) } : null,
       yfmt: (v) => (v >= 10000 ? (v / 10000).toFixed(v % 10000 ? 1 : 0) + ' 万' : nf.format(v)) });
@@ -744,12 +796,13 @@
     const health = '<section class="panel health" aria-labelledby="hc-h"><div class="panel-h"><h2 id="hc-h">体检</h2><span class="grow"></span><span class="h-score">能检查的 <span class="num">' + H.n + '</span> 项里通过 <span class="num">' + H.passed + '</span> 项</span>' +
       (H.made ? '' : '<p class="h-lost">这个规则在这段时间没赚钱</p>') + '</div>' +
       '<p class="h-fixed">历史结果不代表以后，体检只说明这个结果有多可靠，不说该不该买。</p><ul class="h-list">' + hItems + '</ul></section>';
-    $('#content').innerHTML =
+    const demo = S.demo ? '<div class="demo-bar"><div><strong>这是一个例子，用的是编出来的示例数据。</strong><p>左边是这条规则过去的结果，右边的体检说这个结果有多可靠。看明白了，就换成你自己的数据试。</p></div><a class="btn" href="#/rules">改改这条规则</a><a class="btn primary" href="#/data">换成你的数据 ' + ic('arrow') + '</a></div>' : '';
+    $('#content').innerHTML = demo +
       '<div class="res-top"><section class="panel" aria-labelledby="fig-h"><h2 class="sr-only" id="fig-h">主要数字</h2><div class="figs">' + figs + '</div>' +
       '<div class="chart-wrap"><div class="chart-cap"><span>资金变化（元）<a class="btn link xs" href="#tr-h" data-jump="trades" style="margin-left:10px">往下看每次买卖的原因 ↓</a></span><span class="legend"><span><i class="sw" style="color:var(--series-1)"></i>这条规则</span><span><i class="sw dash" style="color:var(--series-ref)"></i>一直拿着不动</span><span><i class="sw" style="border-top:8px solid var(--band);vertical-align:-2px"></i>最多回落的那段</span></span></div>' + eq.svg + '</div>' + limitNote(s) + '</section>' +
       health + '</div>' + tradesPanel();
     attachHover('eq', res.equity.length, eq, (i) => '<b>' + s.dates[res.from + i] + '</b><br>这条规则 ' + nf.format(res.equity[i]) + ' 元<br>一直拿着 ' + nf.format(bh.equity[i]) + ' 元');
-    bindResults();
+    bindPx(); bindResults();
   }
   // 成交限制哪些是估算的、哪些没判断，必须在结果页写明
   function limitNote(s) {
@@ -769,22 +822,57 @@
       .concat(res.events.filter((e) => e.type === 'limitup' || e.type === 'suspend').map((e, k) => ({ id: 'e' + k, kind: e.type, i: e.i, e })));
     return list.sort((a, b) => a.i - b.i);
   }
+  // 图上看的这一段：日线按天数放大，可以跨年；分钟线一次只看一天之内
+  const groupOf = (s, i) => s.dates[i].slice(0, s.minute ? 10 : 4);
+  const spansOf = (s) => (s.minute ? [[60, '1 小时'], [120, '半天'], [240, '整天']] : [[21, '1 个月'], [62, '3 个月'], [122, '半年'], [244, '整年']]);
+  function groupRange(i) {
+    const { cfg: { series: s }, res } = S.result, g = groupOf(s, i);
+    let a = i, b = i;
+    while (a > res.from && groupOf(s, a - 1) === g) a--;
+    while (b < res.to && groupOf(s, b + 1) === g) b++;
+    return [a, b];
+  }
+  function setWin(from, span, inside) {
+    const { cfg: { series: s }, res } = S.result;
+    const [lo, hi] = s.minute ? groupRange(inside) : [res.from, res.to];
+    const a = Math.max(lo, Math.min(from, hi - span + 1));
+    S.win = { res, span, a, b: Math.min(hi, a + span - 1) };
+  }
+  function showBar(i, span) { setWin(i - Math.floor(span / 2), span, i); }
+  function pickIn(M) {
+    const w = S.win, vis = M.filter((m) => m.i >= w.a && m.i <= w.b);
+    if (!vis.find((m) => m.id === S.sel)) S.sel = (vis.find((m) => m.kind !== 'buy' && m.kind !== 'sell') || vis[0] || {}).id || null;
+    return vis;
+  }
   function tradesPanel() {
     const X = S.result, s = X.cfg.series, res = X.res, R = X.rule;
-    const M = markers();
-    const years = [...new Set(s.dates.slice(res.from, res.to + 1).map((d) => d.slice(0, 4)))];
-    if (!S.markerYear) { const sp = M.find((m) => m.kind === 'limitup' || m.kind === 'suspend'); S.markerYear = sp ? s.dates[sp.i].slice(0, 4) : years[0]; }
-    if (!years.includes(S.markerYear)) S.markerYear = years[0];
-    const idx = []; for (let i = res.from; i <= res.to; i++) if (s.dates[i].startsWith(S.markerYear)) idx.push(i);
-    const a = idx[0], b = idx[idx.length - 1];
-    const inYear = M.filter((m) => m.i >= a && m.i <= b);
-    if (!S.sel || !inYear.find((m) => m.id === S.sel)) { const sp = inYear.find((m) => m.kind !== 'buy' && m.kind !== 'sell'); S.sel = (sp || inYear[0] || {}).id || null; }
+    const M = markers(), spans = spansOf(s);
+    if (!S.win || S.win.res !== res) {
+      const m = M.find((x) => x.id === S.sel) || M.find((x) => x.kind === 'limitup' || x.kind === 'suspend') || M[0];
+      S.sel = m ? m.id : null;
+      showBar(m ? m.i : res.from, s.minute ? 240 : 62);
+    }
+    const vis = pickIn(M), { a, b, span } = S.win, K = S.chart === 'k';
+    const idx = []; for (let i = a; i <= b; i++) idx.push(i);
+    const groups = []; for (let i = res.from; i <= res.to; i++) { const g = groupOf(s, i); if (groups[groups.length - 1] !== g) groups.push(g); }
+    const cur = groupOf(s, Math.floor((a + b) / 2));
     const lines = ZS.TEMPLATES[R.template].lines(R.params[R.template]);
     const cols = ['var(--series-2)', 'var(--series-7)'];
-    const series = [{ vals: idx.map((i) => s.close[i]), color: 'var(--text-2)', w: 1.5, label: '收盘价' }]
-      .concat(lines.map((l, k) => ({ vals: idx.map((i) => ZS.sma(s.close, l.w, i)), color: cols[k], w: 1.5, label: l.label })));
-    const extra = inYear.map((m) => (m.t ? m.t.px : s.close[m.i]));
-    const ch = lineChart({ id: 'px', w: 760, h: 250, dates: idx.map((i) => s.dates[i]), series, extra, label: s.name + ' ' + S.markerYear + ' 年的价格和买卖点（示例）', padR: 84, ticks: 6, yfmt: (v) => (s.kind === '股指期货' ? nf.format(v) : v.toFixed(v < 10 ? 2 : 1)) });
+    const series = (K ? [] : [{ vals: idx.map((i) => s.close[i]), color: 'var(--text-2)', w: 1.5, label: '收盘价' }])
+      .concat(lines.map((l, k) => ({ vals: idx.map((i) => ZS.sma(s.close, l.w, i)), color: cols[k], w: 1.5, label: unitWord(l.label, s) })));
+    let extra = vis.map((m) => (m.t ? m.t.px : s.close[m.i]));
+    if (K) {
+      const lo = Math.min(...idx.map((i) => s.low[i])), hi = Math.max(...idx.map((i) => s.high[i])), pad = (hi - lo) * 0.07;
+      extra = extra.concat(lo - pad, hi + pad); // 给 K 线上下的标记留位置
+    }
+    const ch = lineChart({ id: 'px', w: 760, h: 290, dates: idx.map((i) => s.dates[i]), series, extra, padR: 84, ticks: 6,
+      candles: K ? idx.map((i) => ({ o: s.open[i], h: s.high[i], l: s.low[i], c: s.close[i], susp: s.susp[i] })) : null,
+      label: s.name + ' ' + s.dates[a] + ' 到 ' + s.dates[b] + ' 的' + (K ? ' K 线' : '收盘价') + '和买卖点（示例）',
+      xl: s.minute
+        ? (d) => ((span <= 60 ? /0$/ : /[03]0$/).test(d) ? d.slice(11) : '')
+        : (d, p) => { const m = +d.slice(5, 7); if (span <= 21) return !p || +d.slice(8) % 5 === 0 ? m + '-' + d.slice(8) : ''; if (p && p.slice(0, 7) === d.slice(0, 7)) return ''; return m === 1 || !p ? d.slice(0, 7) : span > 130 && m % 2 === 0 ? '' : m + ' 月'; },
+      yfmt: (v) => (s.kind === '股指期货' ? nf.format(v) : v.toFixed(v < 10 ? 2 : 1)) });
+    S.px = { ch, n: idx.length };
     const shape = (k) => ({
       buy: '<svg viewBox="-7 -7 14 14"><path class="m-buy" d="M0 -6 L6 5 L-6 5 Z"/></svg>',
       sell: '<svg viewBox="-7 -7 14 14"><path class="m-sell" d="M0 6 L6 -5 L-6 -5 Z"/></svg>',
@@ -793,37 +881,44 @@
     }[k]);
     const W = words(R);
     const kindName = { buy: W.buy, sell: W.sell, limitup: '涨停没买进', suspend: '停牌没成交' };
-    const btns = inYear.map((m) => {
-      const v = m.t ? m.t.px : m.kind === 'limitup' ? m.e.px : s.close[m.i];
-      const xp = ch.x(m.i - a) / ch.W * 100, yp = (ch.y(v) + (m.kind === 'buy' || m.kind === 'limitup' ? 9 : -9)) / ch.H * 100;
+    const btns = vis.map((m) => {
+      const below = m.kind === 'limitup' || (m.t && (m.t.side === 'buy') === (m.t.dir !== -1)); // 买进的标在下面，卖出的标在上面
+      const v = K ? (below ? s.low[m.i] : s.high[m.i]) : m.t ? m.t.px : m.kind === 'limitup' ? m.e.px : s.close[m.i];
+      const xp = ch.x(m.i - a) / ch.W * 100, yp = (ch.y(v) + (below ? 1 : -1) * (K ? 12 : 9)) / ch.H * 100;
       return '<button type="button" class="mk-btn" data-mk="' + m.id + '" aria-pressed="' + (m.id === S.sel) + '" style="left:' + xp.toFixed(2) + '%;top:' + yp.toFixed(2) + '%" aria-label="' + s.dates[m.i] + ' ' + kindName[m.kind] + '">' + shape(m.kind) + '</button>';
     }).join('');
-    const yearBtns = years.map((y) => '<button type="button" data-year="' + y + '" aria-pressed="' + (y === S.markerYear) + '">' + y + '</button>').join('');
+    const yearBtns = groups.map((y) => '<button type="button" data-year="' + y + '" aria-pressed="' + (y === cur) + '">' + (s.minute ? y.slice(5) : y) + '</button>').join('');
+    const kindBtns = [['k', 'K 线'], ['line', '收盘价线']].map((k) => '<button type="button" data-chart="' + k[0] + '" aria-pressed="' + (k[0] === S.chart) + '">' + k[1] + '</button>').join('');
+    const spanBtns = spans.map((k) => '<button type="button" data-span="' + k[0] + '" aria-pressed="' + (k[0] === span) + '">' + k[1] + '</button>').join('');
+    const [lo, hi] = s.minute ? groupRange(a) : [res.from, res.to];
+    const pan = (d, dis, t) => '<button class="btn sm" type="button" data-pan="' + d + '" aria-label="' + t + '" title="' + t + '"' + (dis ? ' disabled' : '') + '>' + ic(d < 0 ? 'back' : 'arrow') + '</button>';
     const rows = M.map((m) => {
       const t = m.t;
-      if (t) return '<tr><td class="num">' + s.dates[t.i] + '</td><td>' + kindName[t.side] + '</td><td class="n">' + pxFmt(s, t.px) + '</td><td class="n">' + nf.format(t.n * (isFut(s) ? 1 : s.lot)) + ' ' + qtyWord(s) + '</td><td class="n">' + nf2.format(t.fee) + '</td><td>' + esc(t.why) + '</td></tr>';
+      if (t) return '<tr><td class="num">' + s.dates[t.i] + '</td><td>' + kindName[t.side] + '</td><td class="n">' + pxFmt(s, t.px) + '</td><td class="n">' + nf.format(t.n * (isFut(s) ? 1 : s.lot)) + ' ' + qtyWord(s) + '</td><td class="n">' + nf2.format(t.fee) + '</td><td>' + esc(unitWord(t.why, s)) + '</td></tr>';
       return '<tr><td class="num">' + s.dates[m.i] + '</td><td>' + kindName[m.kind] + '</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td>' + esc(m.e.why) + '</td></tr>';
     }).join('');
     return '<section class="panel trades" aria-labelledby="tr-h"><div class="panel-h"><h2 id="tr-h">买卖点</h2><span class="hint grow">点图上的标记，右边会写清楚为什么在这天买卖。</span>' +
-      '<div class="seg" role="group" aria-label="看哪一年">' + yearBtns + '</div></div>' +
-      '<div class="trades-b"><div class="price-area"><div class="chart-cap"><span>价格（' + (isFut(s) ? '点' : '元') + '）</span><span class="legend">' +
+      '<div class="seg" role="group" aria-label="' + (s.minute ? '看哪一天' : '看哪一年') + '">' + yearBtns + '</div></div>' +
+      '<div class="trades-b"><div class="price-area"><div class="px-tools"><div class="seg" role="group" aria-label="画法">' + kindBtns + '</div><div class="seg" role="group" aria-label="一次看多长">' + spanBtns + '</div>' +
+      pan(-1, a <= lo, '往前看') + '<span class="num small muted">' + (s.minute ? s.dates[a] + ' 到 ' + s.dates[b].slice(11) : s.dates[a] + ' 到 ' + s.dates[b]) + '</span>' + pan(1, b >= hi, '往后看') + '</div>' +
+      '<div class="chart-cap"><span>价格（' + (isFut(s) ? '点' : '元') + '）' + (K ? '　空心：收盘比开盘高，实心：收盘比开盘低' : '') + '</span><span class="legend">' +
       '<span class="mk">' + shape('buy').replace('<svg', '<svg width="12" height="12"') + W.buy + '</span><span class="mk">' + shape('sell').replace('<svg', '<svg width="12" height="12"') + W.sell + '</span>' +
-      '<span class="mk">' + shape('limitup').replace('<svg', '<svg width="12" height="12"') + '涨停没买进</span><span class="mk">' + shape('suspend').replace('<svg', '<svg width="12" height="12"') + '停牌没成交</span></span></div>' +
+      (s.minute ? '' : '<span class="mk">' + shape('limitup').replace('<svg', '<svg width="12" height="12"') + '涨停没买进</span><span class="mk">' + shape('suspend').replace('<svg', '<svg width="12" height="12"') + '停牌没成交</span>') + '</span></div>' +
       '<div class="plot">' + ch.svg + btns + '</div></div><div class="why" id="why" aria-live="polite">' + whyHtml(M) + '</div></div>' +
-      '<details class="tbl-all how"><summary>' + ic('chev') + '用表格看全部 ' + res.trades.length + ' 次买卖' + (M.length > res.trades.length ? '和 ' + (M.length - res.trades.length) + ' 次没成交' : '') + '</summary><div class="tbl-scroll" style="padding:0;background:none"><table class="grid"><thead><tr><th>日期</th><th>动作</th><th class="n">成交价</th><th class="n">数量</th><th class="n">佣金和税（元）</th><th>原因</th></tr></thead><tbody>' + rows + '</tbody></table></div></details></section>';
+      '<details class="tbl-all how"><summary>' + ic('chev') + '用表格看全部 ' + res.trades.length + ' 次买卖' + (M.length > res.trades.length ? '和 ' + (M.length - res.trades.length) + ' 次没成交' : '') + '</summary><div class="tbl-scroll" style="padding:0;background:none"><table class="grid"><thead><tr><th>日期</th><th>动作</th><th class="n">成交价</th><th class="n">数量</th><th class="n">' + feeWord(s) + '（元）</th><th>原因</th></tr></thead><tbody>' + rows + '</tbody></table></div></details></section>';
   }
   function whyHtml(M) {
     const X = S.result, s = X.cfg.series, res = X.res, R = X.rule, W = words(R);
     const m = M.find((x) => x.id === S.sel);
-    if (!m) return '<p class="muted">这一年没有买卖。换一年看看。</p>';
+    if (!m) return '<p class="muted">这一段没有买卖。点下面的按钮，跳到离这里最近的一次。</p>' + navMk(!stepTo(M, -1), !stepTo(M, 1));
     const q = qtyWord(s), d = (i) => s.dates[i];
     let title, body, dl = '';
     if (m.t) {
       const t = m.t, amt = t.px * t.q, num = t.n * (isFut(s) ? 1 : s.lot);
       const act = t.side === 'buy' ? W.buy : W.sell;
       title = (t.side === 'buy' ? shapeSm('buy') : shapeSm('sell')) + act;
-      body = d(t.sig) + ' 这天' + sp(t.why) + '，次日（' + d(t.i) + '）开盘按 ' + pxFmt(s, t.px) + ' ' + (isFut(s) ? '点' : '元') + act + ' ' + nf.format(num) + ' ' + q + '，' + (t.side === 'sell' && s.kind === '股票' ? '佣金和印花税' : '手续费') + ' ' + nf2.format(t.fee).replace(/\.00$/, '') + ' 元。';
-      dl = '<dt>当天开盘价</dt><dd>' + pxFmt(s, t.raw) + '</dd><dt>算上滑点的成交价</dt><dd>' + pxFmt(s, t.px) + '</dd><dt>成交金额</dt><dd>' + nf.format(amt) + ' 元</dd>';
+      body = (s.minute ? d(t.sig).slice(11) + ' 这一分钟' + sp(unitWord(t.why, s)) + '，下一分钟（' + d(t.i).slice(11) : d(t.sig) + ' 这天' + sp(t.why) + '，次日（' + d(t.i)) + '）开盘按 ' + pxFmt(s, t.px) + ' ' + (isFut(s) ? '点' : '元') + act + ' ' + nf.format(num) + ' ' + q + '，' + (t.side === 'sell' ? feeWord(s) : '佣金') + ' ' + nf2.format(t.fee).replace(/\.00$/, '') + ' 元。';
+      dl = '<dt>' + (s.minute ? '这一分钟' : '当天') + '开盘价</dt><dd>' + pxFmt(s, t.raw) + '</dd><dt>算上滑点的成交价</dt><dd>' + pxFmt(s, t.px) + '</dd><dt>成交金额</dt><dd>' + nf.format(amt) + ' 元</dd>';
       if (t.side === 'sell') { const pnl = res.pairs.filter((p) => p.sell === t.i).reduce((a, p) => a + p.pnl, 0); dl += '<dt>这一笔的盈亏</dt><dd>' + money(pnl, true) + ' 元（已扣成本）</dd>'; }
     } else if (m.kind === 'limitup') {
       title = shapeSm('limitup') + '涨停没买进';
@@ -833,9 +928,17 @@
       const back = s.susp.findIndex((v, i) => i > m.i && !v);
       body = d(m.e.sig) + ' 这天' + sp(m.e.why) + '，本来第二天开盘' + (m.e.side === 'buy' ? W.buy : W.sell) + '。可是从 ' + d(m.i) + ' 起停牌，没法成交。等到复牌那天（' + d(back) + '）开盘再' + (m.e.side === 'buy' ? W.buy : W.sell) + '。';
     }
-    const k = M.indexOf(m);
     return '<div class="w-date">' + d(m.i) + '</div><div class="w-title">' + title + '</div><p>' + esc(body) + '</p>' + (dl ? '<dl>' + dl + '</dl>' : '') +
-      '<div class="nav-mk"><button class="btn sm" type="button" data-step="-1"' + (k <= 0 ? ' disabled' : '') + '>上一个</button><button class="btn sm" type="button" data-step="1"' + (k >= M.length - 1 ? ' disabled' : '') + '>下一个</button></div>';
+      navMk(!stepTo(M, -1), !stepTo(M, 1));
+  }
+  function navMk(noPrev, noNext) {
+    return '<div class="nav-mk"><button class="btn sm" type="button" data-step="-1"' + (noPrev ? ' disabled' : '') + '>上一个</button><button class="btn sm" type="button" data-step="1"' + (noNext ? ' disabled' : '') + '>下一个</button></div>';
+  }
+  // 没选中标记时，从眼前这一段往前、往后找最近的一个
+  function stepTo(M, d) {
+    const k = M.findIndex((m) => m.id === S.sel);
+    if (k >= 0) return M[k + d];
+    return d > 0 ? M.find((m) => m.i > S.win.b) : M.filter((m) => m.i < S.win.a).pop();
   }
   function sp(w) { return /^\d/.test(w) ? ' ' + w : w; }
   function shapeSm(k) {
@@ -849,19 +952,28 @@
       const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!d) return;
       const ys = $$('[data-year]').map((b) => b.dataset.year), k = ys.indexOf(y) + d;
       if (k < 0 || k >= ys.length) return;
-      e.preventDefault(); S.markerYear = ys[k]; S.sel = null; rerenderTrades(); $('[data-year="' + S.markerYear + '"]').focus();
+      e.preventDefault(); goGroup(ys[k]);
     };
     c.onclick = (e) => {
       const j = e.target.closest('[data-jump]');
       if (j) { e.preventDefault(); $('.trades').scrollIntoView({ block: 'start' }); $('[data-year][aria-pressed="true"]').focus({ preventScroll: true }); return; }
       const b = e.target.closest('button'); if (!b) return;
-      if (b.dataset.year) { S.markerYear = b.dataset.year; S.sel = null; rerenderTrades(); $('[data-year="' + S.markerYear + '"]').focus(); return; }
+      const w = S.win;
+      if (b.dataset.year) { goGroup(b.dataset.year); return; }
+      if (b.dataset.chart) { S.chart = b.dataset.chart; rerenderTrades(); $('[data-chart="' + S.chart + '"]').focus(); return; }
+      if (b.dataset.span) {
+        const m = markers().find((x) => x.id === S.sel), at = m ? m.i : Math.floor((w.a + w.b) / 2);
+        showBar(at, +b.dataset.span); rerenderTrades(); $('[data-span="' + b.dataset.span + '"]').focus(); return;
+      }
+      if (b.dataset.pan) {
+        setWin(w.a + b.dataset.pan * Math.ceil(w.span / 2), w.span, w.a); rerenderTrades();
+        const nb = $('[data-pan="' + b.dataset.pan + '"]'); (nb.disabled ? $('[data-pan]:not([disabled])') : nb).focus(); return;
+      }
       if (b.dataset.mk) { S.sel = b.dataset.mk; $$('.mk-btn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.mk === S.sel)); $('#why').innerHTML = whyHtml(markers()); return; }
       if (b.dataset.step) {
-        const M = markers(), k = M.findIndex((m) => m.id === S.sel) + +b.dataset.step, m = M[k]; if (!m) return;
-        const y = S.result.cfg.series.dates[m.i].slice(0, 4);
+        const M = markers(), m = stepTo(M, +b.dataset.step); if (!m) return;
         S.sel = m.id;
-        if (y !== S.markerYear) { S.markerYear = y; rerenderTrades(); } else { $$('.mk-btn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.mk === S.sel)); $('#why').innerHTML = whyHtml(M); }
+        if (m.i < w.a || m.i > w.b) { showBar(m.i, w.span); rerenderTrades(); } else { $$('.mk-btn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.mk === S.sel)); $('#why').innerHTML = whyHtml(M); }
         const nb = $('[data-step="' + b.dataset.step + '"]'); (nb && !nb.disabled ? nb : $('[data-step]:not([disabled])')).focus();
       }
     };
@@ -869,7 +981,16 @@
     if (sv) sv.onclick = () => { addRecord(S.result); render(); toast('已存为「' + esc(recName(S.result)) + '」。', { label: '去看看', run: () => (location.hash = '#/records') }); };
   }
   function rerenderTrades() {
-    const old = $('.trades'); const tmp = document.createElement('div'); tmp.innerHTML = tradesPanel(); old.replaceWith(tmp.firstChild);
+    const old = $('.trades'); const tmp = document.createElement('div'); tmp.innerHTML = tradesPanel(); old.replaceWith(tmp.firstChild); bindPx();
+  }
+  function goGroup(g) {
+    const { cfg: { series: s }, res } = S.result;
+    let i = res.from; while (groupOf(s, i) !== g) i++;
+    S.sel = null; setWin(i, S.win.span, i); rerenderTrades(); $('[data-year="' + g + '"]').focus();
+  }
+  function bindPx() {
+    const s = S.result.cfg.series, a = S.win.a;
+    attachHover('px', S.px.n, S.px.ch, (k) => { const i = a + k; return '<b>' + s.dates[i] + '</b><br>' + (s.susp[i] ? '停牌' : '开 ' + pxFmt(s, s.open[i]) + '　收 ' + pxFmt(s, s.close[i]) + '<br>高 ' + pxFmt(s, s.high[i]) + '　低 ' + pxFmt(s, s.low[i])); });
   }
 
   // ---------- 4 我的记录 ----------
@@ -956,7 +1077,7 @@
       const o = e.target.closest('button[data-open],button[data-edit]');
       if (o) {
         const r = S.records.find((x) => x.id === (o.dataset.open || o.dataset.edit));
-        if (o.dataset.open) { S.result = r.result; S.sel = null; S.markerYear = null; location.hash = '#/results'; }
+        if (o.dataset.open) { S.result = r.result; S.sel = null; S.demo = false; location.hash = '#/results'; }
         else {
           const prev = S.rule;
           S.rule = JSON.parse(JSON.stringify(r.result.rule)); location.hash = '#/rules';
@@ -983,6 +1104,11 @@
 
   // ---------- 启动 ----------
   if (!firstRun) { S.result = compute(S.rule); seedRecords(); }
+  if (minuteDemo) {
+    const s = DATA.byName['示例股指期货（1 分钟）'];
+    S.result = compute(Object.assign(defaultRule(), { series: s.name, capital: 2000000, from: s.dates[0], to: s.dates[s.dates.length - 1], fees: feeInputs(s) }));
+    history.replaceState(null, '', location.pathname + location.search + '#/results');
+  }
   applyThemeBtn();
   if (!location.hash) history.replaceState(null, '', location.pathname + location.search + '#/data');
   render();
