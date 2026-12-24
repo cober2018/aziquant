@@ -823,7 +823,7 @@
     const t = D.range && D.range.last_health;
     return '跑完会自动体检，要把代码再跑好几遍，' + (t ? '上次用了' + (t < 60 ? ' ' + Math.round(t) + ' 秒' : '约 ' + Math.round(t / 60) + ' 分钟') : HEALTH_GUESS) + '，中途可以点「不算了」。';
   }
-  const HEALTH_GUESS = '大约要几分钟';
+  const HEALTH_GUESS = '全市场的大约半分钟，电脑慢会久一些'; // 实测：17 年全市场，每月换 20 只，体检 24 秒
   function goLine(n) {
     const c = $('#code'), ls = c.value.split('\n'), at = ls.slice(0, n - 1).join('\n').length + (n > 1 ? 1 : 0);
     c.focus({ preventScroll: true }); c.setSelectionRange(at, at + (ls[n - 1] || '').length);

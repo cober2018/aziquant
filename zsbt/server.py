@@ -59,6 +59,7 @@ RUNNABLE = {"daily", "fund_daily", "cb_daily", "main_continuous_daily", "index_d
 AUX = {
     "adj_factor": "复权因子", "suspend": "停牌记录", "trade_calendar": "交易日历", "stock_basic": "股票名单",
     "fund_basic": "ETF 名单", "cb_basic": "可转债名单", "index_basic": "指数名单", "fut_basic": "期货合约资料",
+    "etf_share_size": "ETF 份额和规模",
 }
 DEMO_NAMES = {"DEMOA": "示例股票 A", "DEMOB": "示例股票 B", "DEMOETF": "示例 ETF", "DEMOCB": "示例可转债",
               "DEMOF": "示例股指期货", "DEMOIDX": "示例指数"}
