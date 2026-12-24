@@ -55,7 +55,7 @@ PRICE = {
 RUNNABLE = {"daily", "fund_daily", "cb_daily", "main_continuous_daily", "index_daily"}
 # 配套表：回测时自动用到，不单独列在前面
 AUX = {
-    "adj_factor": "复权因子", "suspend": "停牌记录", "trade_calendar": "交易日历", "stock_basic": "股票名单", "name_history": "改名记录", "code_change": "换代码记录",
+    "adj_factor": "复权因子", "suspend": "停牌记录", "trade_calendar": "交易日历", "stock_basic": "股票名单",
     "fund_basic": "ETF 名单", "cb_basic": "可转债名单", "index_basic": "指数名单", "fut_basic": "期货合约资料",
 }
 DEMO_NAMES = {"DEMOA": "示例股票 A", "DEMOB": "示例股票 B", "DEMOETF": "示例 ETF", "DEMOCB": "示例可转债",
