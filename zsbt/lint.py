@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 import builtins
 import dis
+import importlib.util
+import re
 from dataclasses import dataclass
 
 NO_DATA = {
@@ -31,9 +33,10 @@ API = set("""g log pd np print run_daily run_weekly run_monthly unschedule_all o
 order_target_value get_open_orders get_orders get_trades attribute_history history get_price get_bars get_current_data
 get_all_securities get_security_info get_extras get_trade_days get_all_trade_days get_valuation get_fundamentals query
 valuation or_ and_ normalize_code set_benchmark set_order_cost set_slippage set_option set_universe record set_commission
-OrderCost PriceRelatedSlippage FixedSlippage MarketOrderStyle""".split())
+OrderCost PriceRelatedSlippage FixedSlippage MarketOrderStyle PerTrade datetime timedelta math isnan mean enable_profile""".split())
 ENTRY = {"initialize", "handle_data", "before_trading_start", "after_trading_end", "on_strategy_end"}
 OLD_PANDAS = {"ix": ".ix 请改成 .loc 或 .iloc", "Panel": "Panel 已经取消，请用 DataFrame"}
+OURS = {"jqdata", "kuanke", "kuanke.user_space_api"}  # 运行时由 script.Runner.run 提供
 TIMERS = {"run_daily": 1, "run_weekly": 2, "run_monthly": 2}  # 时间是第几个位置参数
 
 
@@ -90,11 +93,11 @@ def undefined(src: str, tree: ast.AST) -> list[Issue]:
                 used.append((x.argval, x.positions.lineno, c.co_name))
             elif x.opname in ("STORE_GLOBAL", "STORE_NAME"):
                 made.add(x.argval)
-    known = made | API | set(NO_DATA) | set(NOT_YET) | set(NO_TABLE) | set(dir(builtins)) | {"finance", "macro", "__file__"}
+    known = made | API | set(NO_DATA) | set(NOT_YET) | set(NO_TABLE) | set(dir(builtins)) | {"finance", "macro", "__file__", "__annotations__"}
     names = {n for n, _, _ in used}
     # 下面几种情况查不准：名字可能是运行时才放进去的，或者那一段根本不会运行
     loose = bool(names & {"exec", "eval", "globals", "vars", "setattr"}) or any(
-        isinstance(n, ast.ImportFrom) and n.module != "jqdata" and n.names[0].name == "*" for n in ast.walk(tree))
+        isinstance(n, ast.ImportFrom) and n.module not in OURS and n.names[0].name == "*" for n in ast.walk(tree))
     tried = {ln for n in ast.walk(tree) if isinstance(n, ast.Try) for b in n.body for ln in range(b.lineno, b.end_lineno + 1)}
     idle = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)} - names - ENTRY
     return [Issue(ln, f"{n} 这个名字没有定义过", warn=loose or ln in tried or where in idle)
@@ -117,6 +120,33 @@ def one_by_one(tree: ast.AST) -> list[Issue]:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in PER_STOCK \
                     and any(isinstance(a, ast.Name) and a.id in each for a in n.args + [k.value for k in n.keywords]):
                 out.append(Issue(n.lineno, "在循环里一只一只取数。用 history 一次取多只会快很多", warn=True))
+    return out
+
+
+def missing_libs(tree: ast.AST) -> list[Issue]:
+    """引用了软件里没有的库。写在 try 或函数里的不一定会运行到，只提醒。"""
+    sure = {id(n) for n in tree.body}
+    out = []
+    for n in ast.walk(tree):
+        if not isinstance(n, (ast.Import, ast.ImportFrom)):
+            continue
+        for m in [n.module or ""] if isinstance(n, ast.ImportFrom) else [a.name for a in n.names]:
+            root = m.split(".")[0]
+            if m in OURS or root in NO_MODULE:
+                continue
+            if not root or root in ("jqdata", "kuanke") or importlib.util.find_spec(root) is None:
+                out.append(Issue(n.lineno, f"用了 {m or '同一个文件夹里的其他文件'}。软件里没有这个库，运行到这里会停下", warn=id(n) not in sure))
+    return out
+
+
+def minute_data(tree: ast.AST) -> list[Issue]:
+    """取数时周期写了分钟，比如 unit='1m'、frequency='minute'。"""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in PER_STOCK:
+            for a in n.args + [k.value for k in n.keywords]:
+                if isinstance(a, ast.Constant) and isinstance(a.value, str) and re.fullmatch(r"\d+m|minute", a.value):
+                    out.append(Issue(a.lineno, f"{n.func.id} 要取 {a.value} 的数据，需要 1 分钟线，现在只有日线"))
     return out
 
 
@@ -162,7 +192,7 @@ def check(src: str) -> list[Issue]:
             at = at or (n.args[i] if len(n.args) > i else None)
             if isinstance(at, ast.Constant) and isinstance(at.value, str) and phase_of(at.value) is None:
                 out.append(Issue(at.lineno, need_minutes(at.value), time=at.value))
-    out += undefined(src, tree) + one_by_one(tree) + by_name(tree)
+    out += undefined(src, tree) + one_by_one(tree) + by_name(tree) + missing_libs(tree) + minute_data(tree)
     if not own & {"initialize", "handle_data"}:
         out.append(Issue(1, "没找到 initialize 或 handle_data，软件不知道从哪里开始运行"))
     seen, uniq = set(), []

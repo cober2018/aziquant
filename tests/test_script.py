@@ -244,8 +244,52 @@ def test_undefined_names_are_found_before_running(con):
     assert lint.check(ok) == []
     maybe = "def initialize(context):\n    try:\n        a = xx\n    except NameError:\n        a = 1\n\ndef never(context):\n    return yy\n"
     assert [(i.line, i.warn) for i in lint.check(maybe)] == [(3, True), (8, True)]
-    assert all(i.warn for i in lint.check("from talib import *\ndef initialize(context):\n    SMA(1)\n"))
+    assert [(i.line, i.warn) for i in lint.check("from not_a_lib import *\ndef initialize(context):\n    SMA(1)\n")] == [(1, False), (3, True)]
     go(con, maybe, end=date(2021, 1, 8))
+
+
+def test_names_that_need_no_import(con):
+    src = """from kuanke.user_space_api import *
+
+def initialize(context):
+    enable_profile()
+    set_commission(PerTrade(buy_cost=0.001, sell_cost=0.002, min_cost=7))
+    g.n = 0
+    run_daily(f)
+
+def f(context):
+    day: datetime.date = context.current_dt.date() + timedelta(days=1)
+    assert isinstance(day, datetime.date) and math.floor(1.5) == mean([1, 1]) and isnan(float('nan'))
+    g.n += 1
+    if g.n == 1:
+        order('DEMOA', 1000)
+    if g.n == 5:
+        order_target('DEMOA', 0)
+"""
+    assert lint.check("x: int = 1\n" + src) == []
+    _, r = go(con, src, end=date(2021, 1, 29))
+    buy, sell = r.trades
+    assert buy.commission == pytest.approx(max(7, buy.qty * buy.price * 0.001), abs=0.011)
+    assert sell.commission == pytest.approx(max(7, abs(sell.qty) * sell.price * 0.002), abs=0.011) and sell.stamp == 0
+
+
+def test_missing_library_and_minute_data_are_told_before_running():
+    src = """import numpy, json
+import not_a_lib.x
+from kuanke.wizard import *
+try:
+    import not_a_lib
+except ImportError:
+    pass
+
+def initialize(context):
+    attribute_history('DEMOA', 5, '1m')
+    get_price('DEMOA', count=5, frequency='minute')
+    history(5, unit='1d')
+"""
+    got = [(i.line, i.warn) for i in lint.check(src)]
+    assert got == [(2, False), (3, False), (5, True), (10, False), (11, False)]
+    assert "软件里没有这个库" in lint.check(src)[0].text and "需要 1 分钟线" in lint.check(src)[-1].text
 
 
 # ---- 单独的进程 ----

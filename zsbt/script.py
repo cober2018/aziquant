@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import datetime as datetime_module
 import math
 import re
 import sys
@@ -391,6 +392,13 @@ class OrderCost:
                  min_commission=0):
         self.open_tax, self.close_tax, self.min_commission = open_tax, close_tax, min_commission
         self.open_commission, self.close_commission = open_commission, close_commission
+
+
+class PerTrade:
+    """旧写法 set_commission 用的手续费。公开文档写明：卖出的 0.0013 里已经包含千分之一的印花税。"""
+
+    def __init__(self, buy_cost=0.0003, sell_cost=0.0013, min_cost=5):
+        self.buy_cost, self.sell_cost, self.min_cost = buy_cost, sell_cost, min_cost
 
 
 class PriceRelatedSlippage:
@@ -978,6 +986,12 @@ class Runner(Engine):
                 raise ScriptError("set_order_cost 这一版不支持 ref 和买入时的税")
             self.own_costs[type] = cost
 
+        def set_commission(object):
+            if not isinstance(object, PerTrade):
+                raise ScriptError("set_commission 里要写 PerTrade(…)，也可以改用 set_order_cost")
+            self.own_costs["stock"] = self.own_costs["fund"] = OrderCost(
+                open_commission=object.buy_cost, close_commission=object.sell_cost, min_commission=object.min_cost)
+
         def set_slippage(object, type=None, ref=None):
             if ref is not None:
                 raise ScriptError("set_slippage 这一版不支持 ref")
@@ -1022,9 +1036,11 @@ class Runner(Engine):
             "normalize_code": lambda c: self.out(self.norm(c)) if isinstance(c, str) else [self.out(self.norm(x)) for x in c],
             "set_benchmark": set_benchmark, "set_order_cost": set_order_cost, "set_slippage": set_slippage,
             "set_option": set_option, "set_universe": set_universe, "record": record,
-            "set_commission": absent("set_commission 是旧写法，请改用 set_order_cost"),
-            "OrderCost": OrderCost, "PriceRelatedSlippage": PriceRelatedSlippage, "FixedSlippage": FixedSlippage,
+            "set_commission": set_commission, "PerTrade": PerTrade, "OrderCost": OrderCost, "PriceRelatedSlippage": PriceRelatedSlippage, "FixedSlippage": FixedSlippage,
             "MarketOrderStyle": MarketOrderStyle,
+            # 很多脚本不写 import 就直接用这几个
+            "datetime": datetime_module, "timedelta": timedelta, "math": math, "isnan": np.isnan, "mean": np.mean,
+            "enable_profile": lambda: self.write("warn", "enable_profile 是平台的性能分析，这里没有，已跳过"),
         }
         ns.update({n: absent(lint.no_data(n)) for n in lint.NO_DATA})
         ns.update({n: absent(lint.not_yet(n)) for n in lint.NOT_YET})
@@ -1042,8 +1058,11 @@ class Runner(Engine):
         ns = self._names()
         jq = types.ModuleType("jqdata")
         jq.__dict__.update({k: v for k, v in ns.items() if not k.startswith("__") and k != "print"})
-        old = sys.modules.get("jqdata")
-        sys.modules["jqdata"] = jq
+        kuanke = types.ModuleType("kuanke")
+        kuanke.user_space_api = jq  # 公开文档里的另一种导入写法，里面是同样的函数
+        mine = {"jqdata": jq, "kuanke": kuanke, "kuanke.user_space_api": jq}
+        old = {k: sys.modules.get(k) for k in mine}
+        sys.modules.update(mine)
         try:
             code = compile(self.src, FILE, "exec")
             self._call(lambda: exec(code, ns))
@@ -1075,10 +1094,11 @@ class Runner(Engine):
             if "on_strategy_end" in ns:
                 self._call(ns["on_strategy_end"], self.context)
         finally:
-            if old is None:
-                sys.modules.pop("jqdata", None)
-            else:
-                sys.modules["jqdata"] = old
+            for k, v in old.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
         return Result(self.trades, self.equity, self.cash0, self.times[0], self.times[-1], dict(self.strategy.params))
 
 

@@ -62,8 +62,7 @@ jobs:
           $app = "$env:LOCALAPPDATA\Programs\zhishu-backtest"; $data = "$env:LOCALAPPDATA\zhishu-backtest"
           $env:ZSBT_DATA_DIR = $data   # 就是平时放数据的地方
           function Install { $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=desktopicon' -Wait -PassThru; if ($p.ExitCode) { throw "安装失败 $($p.ExitCode)" } }
-          function Uninstall($more) {
-            Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART $more" -Wait
+          function Gone {
             foreach ($i in 1..60) { if (-not (Test-Path $app)) { break }; Start-Sleep -Milliseconds 500 }
             if (Test-Path $app) { throw "卸载以后程序文件夹还在" }
           }
@@ -72,11 +71,15 @@ jobs:
           foreach ($l in $links) { if (-not (Test-Path $l)) { throw "没有图标：$l" } }
           python packaging\check_app.py "$app\zhishu-backtest.exe" out
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Uninstall ''
+          Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+          Gone
           foreach ($l in $links) { if (Test-Path $l) { throw "图标没有删掉：$l" } }
           if (-not (Test-Path "$data\data.duckdb")) { throw "选了保留数据，数据却没了" }
           Install
-          Uninstall '/removedata=1'
+          # 这一次不静默：像用户一样，对话框弹出来再点「否」（不留数据）
+          python packaging\check_uninstall.py "$app\unins000.exe" out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Gone
           if (Test-Path $data) { throw "选了删掉数据，数据还在" }
           "安装、运行、卸载都正常"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
