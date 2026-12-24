@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+*.duckdb
+*.duckdb.wal
+/out/
+design/shots/
+*.egg-info/

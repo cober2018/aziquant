@@ -1,0 +1,316 @@
+"""独立核对：不用引擎的任何代码，另算一遍，逐笔、逐日对比。
+
+做法：
+1. 直接用 SQL 从数据库读行情，自己算复权价、换月连续价、涨跌停、停牌；
+2. 均线、穿越、网格格数也用 SQL 窗口函数算；两条均线差在十亿分之一以内算相等；
+3. 用一段很短的循环按同样的 A 股规则成交（规则在本文件里重写一遍，不 import zsbt.rules）；
+4. compare() 对比两边每一笔成交、每一笔没成交、每天的资金。
+
+本模块只 import 标准库和 duckdb。另有 lookahead_probe()，用来查策略有没有偷看未来。
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import date
+
+TOL = 1e-9
+EPS = 1e-9
+CUT = date(2023, 8, 28)
+CB_FROM = date(2022, 8, 1)
+# 品种：一手、合约乘数、保证金、T+1、能否做空、印花税、最小变动价位
+KIND = {
+    "stock": (100, 1.0, None, 1, False, True, 0.01),
+    "etf": (100, 1.0, None, 1, False, False, 0.001),
+    "cb": (10, 1.0, None, 0, False, False, 0.001),
+    "index": (1, 1.0, None, 1, False, False, 0.01),
+}
+FUT_MULT = {"IF": 300.0, "IH": 300.0, "IC": 200.0, "IM": 200.0}
+FUT_MARGIN, FUT_TICK = 0.12, 0.2
+DEFAULT = {"stock": (0.00025, 5.0, 0.001), "etf": (0.00025, 5.0, 0.001), "cb": (0.0001, 1.0, 0.001),
+           "index": (0.00025, 5.0, 0.001), "future": (0.000023, 0.0, 1.0)}
+
+
+@dataclass
+class Checked:
+    fills: list[tuple]  # (日期, 方向, 数量, 价格)
+    rejects: list[tuple]  # (日期, 方向)
+    equity: list[tuple]  # (日期, 资金)
+
+
+def _table(con, name):
+    return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [name]).fetchone()[0])
+
+
+def _kind(con, code):
+    for t, k in (("daily", "stock"), ("fund_daily", "etf"), ("cb_daily", "cb"),
+                 ("main_continuous_daily", "future"), ("index_daily", "index")):
+        if _table(con, t) and con.execute(f"SELECT 1 FROM {t} WHERE ts_code = ? LIMIT 1", [code]).fetchone():
+            return t, k
+    raise KeyError(code)
+
+
+def _bars_sql(con, code, kind, table):
+    """一条 SQL 给出每天：开盘、收盘、复权（连续）收盘、涨跌停、能否成交、因子、换月累计价差。"""
+    if kind == "stock":
+        fac = "d.adj_factor" if "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()] else "1.0"
+        stop = ("EXISTS (SELECT 1 FROM suspend s WHERE s.ts_code = d.ts_code AND s.trade_date = d.trade_date "
+                "AND s.suspend_type = 'S' AND s.suspend_timing IS NULL)") if _table(con, "suspend") else "FALSE"
+        src = f"""SELECT trade_date d, open o, close c, {fac} f, 0.0 g, up_limit up, down_limit dn,
+                  (coalesce(vol, 0) = 0 OR {stop}) stop FROM daily d WHERE ts_code = $code"""
+    elif kind == "etf":
+        j = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _table(con, "adj_factor") else ""
+        f = "coalesce(a.adj_factor, 1.0)" if j else "1.0"
+        src = f"""SELECT trade_date d, open o, close c, {f} f, 0.0 g, NULL::DOUBLE up, NULL::DOUBLE dn,
+                  coalesce(vol, 0) = 0 stop FROM fund_daily {j} WHERE ts_code = $code"""
+    elif kind == "cb":
+        src = f"""SELECT trade_date d, open o, close c, 1.0 f, 0.0 g,
+                  CASE WHEN trade_date >= DATE '{CB_FROM}' AND pre_close IS NOT NULL AND pre_close <> 0 THEN
+                    round(round(pre_close * CASE WHEN row_number() OVER w = 1 THEN 1.573 ELSE 1.2 END / 0.001) * 0.001, 6) END up,
+                  CASE WHEN trade_date >= DATE '{CB_FROM}' AND pre_close IS NOT NULL AND pre_close <> 0 THEN
+                    round(round(pre_close * CASE WHEN row_number() OVER w = 1 THEN 0.567 ELSE 0.8 END / 0.001) * 0.001, 6) END dn,
+                  coalesce(vol, 0) = 0 stop FROM cb_daily WHERE ts_code = $code WINDOW w AS (ORDER BY trade_date)"""
+    elif kind == "future":
+        src = """SELECT d, o, c, 1.0 f,
+                   sum(coalesce(gap, 0)) OVER (ORDER BY d ROWS UNBOUNDED PRECEDING) g, up, dn, stop, sym FROM (
+                 SELECT trade_date d, open o, close c, mapped_symbol sym,
+                   CASE WHEN lag(mapped_symbol) OVER w <> mapped_symbol AND lag(settle) OVER w IS NOT NULL AND pre_settle IS NOT NULL
+                        THEN lag(settle) OVER w - pre_settle END gap,
+                   CASE WHEN pre_settle <> 0 THEN round(round(pre_settle * 1.1 / 0.2) * 0.2, 6) END up,
+                   CASE WHEN pre_settle <> 0 THEN round(round(pre_settle * 0.9 / 0.2) * 0.2, 6) END dn,
+                   coalesce(volume, 0) = 0 stop
+                 FROM main_continuous_daily WHERE ts_code = $code WINDOW w AS (ORDER BY trade_date))"""
+    else:
+        src = """SELECT trade_date d, open o, close c, 1.0 f, 0.0 g, NULL::DOUBLE up, NULL::DOUBLE dn, FALSE stop
+                 FROM index_daily WHERE ts_code = $code"""
+    if kind != "future":
+        src = f"SELECT *, NULL::VARCHAR sym FROM ({src})"
+    return src
+
+
+def _series(con, code, template, params):
+    table, kind = _kind(con, code)
+    src = _bars_sql(con, code, kind, table)
+    cal = ("SELECT trade_date d FROM trade_calendar" if _table(con, "trade_calendar")
+           else "SELECT DISTINCT d FROM b")
+    s = int(params.get("short", 5)) if template == "ma_cross" else 1
+    l = int(params.get("long", 20)) if template == "ma_cross" else 1
+    w = max(s, l)
+    sql = f"""
+    WITH b AS ({src}),
+    span AS (SELECT min(d) lo, max(d) hi FROM b),
+    cal AS (SELECT c.d FROM ({cal}) c, span WHERE c.d BETWEEN span.lo AND span.hi),
+    live AS (SELECT d, c * f + g adj FROM b WHERE NOT stop),
+    ind AS (SELECT d, adj, row_number() OVER w rn,
+              avg(adj) OVER (ORDER BY d ROWS BETWEEN {s - 1} PRECEDING AND CURRENT ROW) ms,
+              avg(adj) OVER (ORDER BY d ROWS BETWEEN {l - 1} PRECEDING AND CURRENT ROW) ml
+            FROM live WINDOW w AS (ORDER BY d)),
+    gaps AS (SELECT d, adj, rn,
+               CASE WHEN abs(ms - ml) <= 1e-9 * greatest(abs(ms), abs(ml), 1.0) THEN 0.0 ELSE ms - ml END g FROM ind),
+    sig AS (SELECT d, adj, rn, g, lag(g) OVER (ORDER BY d) pg FROM gaps)
+    SELECT cal.d, b.o, b.c, b.f, b.g, b.up, b.dn, coalesce(b.stop, TRUE) stop, b.sym, sig.adj,
+           CASE WHEN sig.rn >= {w + 1} AND sig.pg <= 0 AND sig.g > 0 THEN 1
+                WHEN sig.rn >= {w + 1} AND sig.pg >= 0 AND sig.g < 0 THEN -1 ELSE 0 END xsig
+    FROM cal LEFT JOIN b USING (d) LEFT JOIN sig USING (d) ORDER BY cal.d"""
+    rows = con.execute(sql, {"code": code}).fetchall()
+    if kind == "future":
+        mult = FUT_MULT.get(code, 0.0)
+        if _table(con, "fut_basic"):
+            r = con.execute("SELECT max(multiplier) FROM fut_basic WHERE fut_code = ? AND multiplier > 0", [code]).fetchone()
+            mult = r[0] or mult
+        spec = (1, mult, FUT_MARGIN, 0, True, False, FUT_TICK)
+    else:
+        spec = KIND[kind]
+    return kind, spec, rows
+
+
+def _fee(x, rate, mn, k):
+    return round(max(x * rate * k, mn * k), 2)
+
+
+def verify(con, code: str, template: str, params: dict, cash: float = 1_000_000.0,
+           costs: tuple | None = None, scale: float = 1.0,
+           start: date | None = None, end: date | None = None) -> Checked:
+    kind, (lot, mult, margin, tplus, can_short, stamp, tick), rows = _series(con, code, template, params)
+    rate, mn, slip = costs or DEFAULT[kind]
+    rows = [r for r in rows if (start is None or r[0] >= start) and (end is None or r[0] <= end)]
+    fills, rejects, equity = [], [], []
+    qty = avg = 0.0
+    opened_i = None
+    bought = (None, 0.0)
+    fac = off = None
+    last_close = None
+    pending = []
+    # 策略状态
+    direction = params.get("direction", "long")
+    cap = int(params.get("max_days", 0)) if template == "ma_cross" else 0
+    step, units = float(params.get("step", 3)) / 100, int(params.get("units", 10))
+    unit_value = cash / units if template == "grid" else 0.0
+    base, held, after_sell = None, 0, 0
+    if template == "buy_hold":
+        pending.append(("buy", None, None))
+
+    def value(px):
+        if abs(qty) <= EPS or px is None:
+            return cash_, 0.0
+        if margin is None:
+            return cash_ + qty * px, 0.0
+        return cash_ + qty * (px - avg) * mult, abs(qty) * px * mult * margin
+
+    cash_ = float(cash)
+    for i, (d, o, c, f, g, up, dn, stop, sym, adj, cross) in enumerate(rows):
+        live = not stop and o is not None
+        # 除权、换月
+        if live and abs(qty) > EPS:
+            if fac is not None and abs(f - fac) > EPS * max(1.0, fac):
+                qty *= f / fac
+                avg /= f / fac
+            if off is not None and abs(g - off) > EPS:
+                gap = g - off
+                avg -= gap
+                cash_ -= _fee(abs(qty) * (o - gap) * mult, rate, mn, scale) + _fee(abs(qty) * o * mult, rate, mn, scale)
+            fac, off = f, g
+        # 成交：先平后开
+        todo, pending = pending, []
+        todo.sort(key=lambda x: not ((x[0] == "sell" and qty > EPS) or (x[0] == "buy" and qty < -EPS)))
+        for side, val, want in todo:
+            if not live:
+                rejects.append((d, side)); continue
+            if side == "buy" and up is not None and o >= up - EPS:
+                rejects.append((d, side)); continue
+            if side == "sell" and dn is not None and o <= dn + EPS:
+                rejects.append((d, side)); continue
+            delta = slip * scale * (tick if margin is not None else o)
+            px = o + delta if side == "buy" else o - delta
+            if up is not None:
+                px = min(px, up)
+            if dn is not None:
+                px = max(px, dn)
+            closing = (side == "sell" and qty > EPS) or (side == "buy" and qty < -EPS)
+            if closing:
+                h = abs(qty)
+                sellable = h - bought[1] if side == "sell" and tplus == 1 and bought[0] == d else h
+                w_ = h if want is None else min(want, h)
+                n = w_ if w_ >= h - EPS else math.floor(w_ / lot + EPS) * lot
+                n = min(n, sellable)
+                if n <= EPS:
+                    rejects.append((d, side)); continue
+                amt = n * px * mult
+                fee = _fee(amt, rate, mn, scale)
+                tax = round(amt * ((0.001 if d < CUT else 0.0005) if stamp and side == "sell" else 0.0) * scale, 2)
+                sgn = 1 if qty > 0 else -1
+                cash_ += (amt if margin is None else sgn * n * (px - avg) * mult) - fee - tax
+                qty -= sgn * n
+                if abs(qty) <= EPS:
+                    qty, avg, opened_i = 0.0, 0.0, None
+                fills.append((d, side, n, px))
+                if template == "grid":
+                    held = after_sell
+                continue
+            if side == "sell" and not can_short:
+                rejects.append((d, side)); continue
+            eq, used = value(o)
+            unit = px * mult * lot
+            budget = (cash_ if val is None else min(val, cash_)) if margin is None else (eq if val is None else val)
+            n = math.floor(budget / unit + EPS) * lot
+
+            def fits(k):
+                amt = k * px * mult
+                fee = _fee(amt, rate, mn, scale)
+                return amt + fee <= cash_ + EPS if margin is None else used + amt * margin + fee <= eq + EPS
+
+            while n > 0 and not fits(n):
+                n -= lot
+            if n <= 0:
+                rejects.append((d, side)); continue
+            amt = n * px * mult
+            cash_ -= (amt if margin is None else 0.0) + _fee(amt, rate, mn, scale)
+            sgn = 1 if side == "buy" else -1
+            nq = qty + sgn * n
+            avg = (abs(qty) * avg + n * px) / abs(nq)
+            if abs(qty) <= EPS:
+                opened_i = i
+            qty = nq
+            if sgn > 0:
+                bought = (d, (bought[1] if bought[0] == d else 0.0) + n)
+            fac, off = f, g
+            fills.append((d, side, n, px))
+            if template == "grid":
+                held += 1
+        # 收盘后出信号
+        if live and template == "ma_cross":
+            expired = abs(qty) > EPS and cap > 0 and opened_i is not None and i - opened_i >= cap
+            if direction == "short":
+                if qty == 0 and cross == -1:
+                    pending.append(("sell", None, None))
+                elif qty < 0 and (cross == 1 or expired):
+                    pending.append(("buy", None, None))
+            else:
+                if qty == 0 and cross == 1:
+                    pending.append(("buy", None, None))
+                elif qty > 0 and (cross == -1 or expired):
+                    pending.append(("sell", None, None))
+        elif live and template == "grid":
+            if base is None:
+                base = adj
+            elif step > 0 and units > 0:
+                k = math.floor(math.log(base / adj) / math.log(1 + step) + 1e-12)
+                target = min(max(k, 0), units)
+                if target > held:
+                    pending.append(("buy", unit_value, None))
+                elif target < held and qty > 0:
+                    after_sell = target
+                    pending.append(("sell", None, None if target == 0 else qty * (held - target) / held))
+        if live:
+            last_close = c
+        equity.append((d, value(last_close)[0]))
+    return Checked(fills, rejects, equity)
+
+
+def compare(result, checked: Checked, tol: float = TOL) -> list[str]:
+    """对比引擎结果和独立核对结果。返回不一致的地方，空列表表示完全一致。"""
+    diffs = []
+    ef = [(t.t, t.side, t.qty, t.price) for t in result.trades if t.status == "filled"]
+    er = [(t.t, t.side) for t in result.trades if t.status == "rejected"]
+    if len(ef) != len(checked.fills):
+        diffs.append(f"成交笔数不一样：引擎 {len(ef)} 笔，核对 {len(checked.fills)} 笔")
+    for a, b in zip(ef, checked.fills):
+        if a[:2] != b[:2] or abs(a[2] - b[2]) > tol * max(1, abs(b[2])) or abs(a[3] - b[3]) > tol * max(1, abs(b[3])):
+            diffs.append(f"成交不一样：引擎 {a}，核对 {b}")
+            break
+    if er != checked.rejects:
+        diffs.append(f"没成交的单不一样：引擎 {len(er)} 笔，核对 {len(checked.rejects)} 笔")
+    if len(result.equity) != len(checked.equity):
+        diffs.append(f"天数不一样：引擎 {len(result.equity)}，核对 {len(checked.equity)}")
+    for (t1, v1), (t2, v2) in zip(result.equity, checked.equity):
+        if t1 != t2 or abs(v1 - v2) > tol * max(1.0, abs(v2)):
+            diffs.append(f"{t1} 的资金不一样：引擎 {v1:.6f}，核对 {v2:.6f}")
+            break
+    return diffs
+
+
+def lookahead_probe(run, cuts=None, max_cuts: int = 40) -> list[str]:
+    """查偷看未来：把行情截到某一天为止重跑，到那天为止发出的信号和成交应当和用全部行情时完全一样。
+
+    run(cut) 返回只用到 cut 为止的行情跑出的结果（cut 为 None 表示全部）。
+    不给 cuts 时，从全量结果里每个出信号的日子挑（最多 max_cuts 个）：偷看未来的策略，
+    在它出信号的那天把后面的数据拿掉，信号就会变。
+    """
+    full = run(None)
+    if cuts is None:
+        days = sorted({t.signal_t for t in full.trades if t.signal_t is not None and t.status != "adjust"})
+        step = max(1, len(days) // max_cuts)
+        cuts = days[::step][:max_cuts]
+
+    def view(res, cut):
+        sig = [(t.signal_t, t.code, t.side, t.reason) for t in res.trades
+               if t.signal_t is not None and t.signal_t <= cut and t.status != "adjust"]
+        done = [(t.t, t.code, t.side, t.qty, t.price, t.status) for t in res.trades
+                if t.t <= cut and t.status in ("filled", "rejected")]
+        return sig, done
+
+    bad = []
+    for cut in cuts:
+        if view(full, cut) != view(run(cut), cut):
+            bad.append(f"截到 {cut} 重跑，到这天为止的信号或成交变了：说明用到了 {cut} 以后的数据")
+    return bad
