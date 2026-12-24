@@ -1,6 +1,6 @@
 [project]
 name = "zsbt"
-version = "0.1.0"
+dynamic = ["version"]
 description = "给不写代码的人用的 A 股日线回测核心库：导入数据包、按 A 股规则回测、独立核对、回测体检"
 license = "Apache-2.0"
 requires-python = ">=3.10"
@@ -16,6 +16,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["zsbt"]
+
+[tool.setuptools.dynamic]
+version = {attr = "zsbt.__version__"}
 
 [tool.setuptools.package-data]
 zsbt = ["ui/*", "examples/*.py"]

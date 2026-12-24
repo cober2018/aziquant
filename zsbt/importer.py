@@ -269,6 +269,14 @@ def inspect_zip(zip_path: str | Path, years: set[int] | None = None, codes: set[
     return PackInfo(sorted({y for _, y, _ in days}), sorted({c for c, _, _ in days}), rows, rows * BYTES_PER_ROW)
 
 
+def _drop(path: Path) -> None:
+    """删掉用完的临时文件，省得一个大包解开后占两份地方。Windows 上刚读完的文件可能还占着，删不掉就留给最后一起删。"""
+    try:
+        path.unlink()
+    except PermissionError:
+        pass
+
+
 def import_zip(con, zip_path: str | Path, years: set[int] | None = None, codes: set[str] | None = None) -> PackReport:
     """导入一个包。years、codes 只筛分钟表，别的表照常全导；没选的以后还能再导。"""
     zip_path = Path(zip_path)
@@ -314,11 +322,11 @@ def import_zip(con, zip_path: str | Path, years: set[int] | None = None, codes: 
                 sha = _sha256(out)
                 if info.get("sha256") and sha != info["sha256"]:
                     rep.skipped.append(f"{rel}：校验对不上，文件可能损坏，不导")
-                    out.unlink()
+                    _drop(out)
                     continue
                 if con.execute("SELECT 1 FROM _imports WHERE sha256 = ?", [sha]).fetchone():
                     rep.skipped.append(f"{rel}：以前导过，跳过")
-                    out.unlink()
+                    _drop(out)
                     continue
                 prev_last = None
                 if _exists(con, table) and "trade_date" in [c for c, _ in _columns(con, _q(table))]:
@@ -333,7 +341,7 @@ def import_zip(con, zip_path: str | Path, years: set[int] | None = None, codes: 
                 if not pick:  # 只导了一部分的文件不记，以后还能再导别的年份和代码
                     con.execute("INSERT INTO _imports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                                 [sha, rep.package, rep.version, rel, table, n_in, added, datetime.now()])
-                out.unlink()
+                _drop(out)
             for table, t in rep.tables.items():
                 _summary(con, table, t)
         finally:

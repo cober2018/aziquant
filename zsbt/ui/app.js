@@ -13,7 +13,7 @@
   const size = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? nf.format(b / 1e6) + ' MB' : '不到 1 MB');
   const ym = (d) => d.slice(0, 7);
   const SAMPLE = '<span class="tag sample" title="名称和价格都是编出来的，不是真实行情">示例数据</span>';
-  const MOD = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const MAC = /Mac/.test(navigator.platform), MOD = MAC ? '⌘' : 'Ctrl', VAULT = MAC ? '系统钥匙串' : /Win/.test(navigator.platform) ? 'Windows 凭据管理器' : '系统密码库';
   const isFut = (r) => r.kind === 'future';
   const short = (r) => r.params.direction === 'short';
   const px = (r, v) => (r.kind === 'etf' || r.kind === 'cb' ? nf3 : nf2).format(v);
@@ -233,13 +233,13 @@
         '<button class="btn ghost" type="button" data-act="key-eye" aria-label="显示 Key" aria-pressed="false">' + ic('eye') + '</button>' +
         '<button class="btn primary" type="button" data-act="key">保存 Key</button>' + (S.keyEdit ? '<button class="btn" type="button" data-act="key-cancel">取消</button>' : '') + '</div>' +
         '<p class="xs muted" id="key-help" style="margin-top:8px" aria-live="polite">第一次用会先请你看一下数据条款。没有 Key 也能用：导入数据包不需要 Key。</p>' +
-        '<p class="keynote">' + ic('lock') + '<span>Key 会保存在系统钥匙串里，不会写进软件的文件。</span></p></div>';
+        '<p class="keynote">' + ic('lock') + '<span>Key 会保存在' + VAULT + '里，不会写进软件的文件。</span></p></div>';
     } else {
       tag = S.grants ? '<span class="tag blue">' + ic('check') + '已连接</span>' : '<span class="tag">已存 Key</span>';
       const on = S.grants ? S.grants.filter((g) => g.state === '可以更新') : [];
       body = '<div class="panel-b"><div class="key-row"><span class="mask" aria-label="已保存的 Key，只显示最后 4 位">zsdk_••••••••' + esc(A.key_tail) + '</span>' +
         '<button class="btn sm" type="button" data-act="key-change">更换</button><button class="btn sm ghost" type="button" data-act="key-remove">移除</button></div>' +
-        '<p class="keynote">' + ic('lock') + '<span>Key 保存在系统钥匙串里，不会写进软件的文件，这里也只显示最后 4 位。</span></p></div>' +
+        '<p class="keynote">' + ic('lock') + '<span>Key 保存在' + VAULT + '里，不会写进软件的文件，这里也只显示最后 4 位。</span></p></div>' +
         (S.grantErr ? '<div class="panel-b" style="border-top:1px solid var(--border)"><p class="err" role="alert">' + ic('alert') + '<span>' + esc(S.grantErr) + '。<button class="btn link" type="button" data-act="grants">再试一次</button></span></p></div>'
           : !S.grants ? '<div class="panel-b" style="border-top:1px solid var(--border)"><p class="small muted" role="status">正在查这把 Key 能用哪些数据…</p></div>'
             : '<div class="panel-h" style="border-top:1px solid var(--border)"><h3 class="grow small">这把 Key 能更新的数据（' + on.length + ' / ' + S.grants.length + ' 类）</h3>' + (on.length ? '<button class="btn sm" type="button" data-upd="*"' + (S.busy ? ' disabled' : '') + '>' + ic('refresh') + '全部更新</button>' : '') + '</div><ul class="kinds">' + S.grants.map(grantRow).join('') + '</ul>');
@@ -283,7 +283,7 @@
         r = await call('/api/key', { key: v, accept: r.need_terms });
       }
       S.app.key_tail = r.key_tail; S.keyEdit = false; S.grants = S.grantErr = null; S.sync = {};
-      redraw(); toast('Key 已保存到系统钥匙串。');
+      redraw(); toast('Key 已保存到' + VAULT + '。');
     } catch (e) { btn.disabled = false; btn.textContent = '保存 Key'; bad(e.message + '。'); }
   }
 
@@ -407,8 +407,8 @@
       if (a === 'key-cancel') { S.keyEdit = false; render(); $('[data-act="key-change"]').focus(); return; }
       if (a === 'key-eye') { const i = $('#key-in'), show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.setAttribute('aria-pressed', show); b.setAttribute('aria-label', show ? '隐藏 Key' : '显示 Key'); return; }
       if (a === 'key-remove') {
-        if (!(await sure('移除 Key？', '会从系统钥匙串里删掉这把 Key。已经下载的数据还在，要更新时再粘贴一次。', '移除'))) return;
-        try { await call('/api/key/forget', {}); S.app.key_tail = null; S.grants = S.grantErr = null; render(); toast('Key 已从系统钥匙串移除。'); } catch (err) { oops(err); }
+        if (!(await sure('移除 Key？', '会从' + VAULT + '里删掉这把 Key。已经下载的数据还在，要更新时再粘贴一次。', '移除'))) return;
+        try { await call('/api/key/forget', {}); S.app.key_tail = null; S.grants = S.grantErr = null; render(); toast('Key 已从' + VAULT + '移除。'); } catch (err) { oops(err); }
         return;
       }
       if (a === 'grants') { S.grantErr = null; render(); return; }
@@ -1484,7 +1484,7 @@
 
   // ---------- 启动 ----------
   async function start() {
-    try { S.app = await call('/api/state'); S.error = null; } catch (e) { S.error = e.message; }
+    try { S.app = await call('/api/state'); S.error = null; $('#version').textContent = '版本 ' + S.app.version; } catch (e) { S.error = e.message; }
     try { // 刷新前写的代码
       const k = !S.py && JSON.parse(sessionStorage.getItem('zs-py'));
       if (k && S.app) { S.py = pyDoc(k.doc); S.mode = k.mode; if (k.run) follow2(k.run, S.py); }

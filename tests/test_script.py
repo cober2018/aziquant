@@ -547,18 +547,32 @@ def test_whole_market_run_tells_history_left_under_the_old_code(db, tmp_path):
     assert not [n for n in done["notes"] if "后来改成了" in n]
 
 
+def alive(pid: int) -> bool:
+    if sys.platform == "win32":  # 在 Windows 上 os.kill(pid, 0) 不是查询，会真的发信号
+        return str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, errors="replace").stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_input_does_not_wait_forever(db):
+    p = runner.start(spec(db, one("input()")))
+    last = json.loads(p.stdout.read().splitlines()[-1])
+    assert last["type"] == "error" and last["line"] == 5
+
+
 def test_script_process_ends_when_the_software_is_gone(db, tmp_path):
     """开脚本的那个进程没了，跑着死循环的脚本也要自己结束。"""
     (tmp_path / "p.py").write_text(
-        "import json, sys, os\nfrom zsbt import runner\np = runner.start(json.loads(sys.argv[1]))\nprint(p.pid, p.stdout.readline(), flush=True)\nos._exit(0)\n")
+        "import json, sys, os\nfrom zsbt import runner\np = runner.start(json.loads(sys.argv[1]))\nprint(p.pid, p.stdout.readline(), flush=True)\nos._exit(0)\n", encoding="utf-8")
     root = str(Path(runner.__file__).parent.parent)
     out = subprocess.run([sys.executable, str(tmp_path / "p.py"), json.dumps(spec(db, one("while True:\n    pass")))],
                          capture_output=True, text=True, env={**os.environ, "PYTHONPATH": root}, timeout=20).stdout
     pid = int(out.split()[0])
     for _ in range(100):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not alive(pid):
             return
         time.sleep(0.1)
     os.kill(pid, 9)

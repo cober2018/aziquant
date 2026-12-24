@@ -9,3 +9,5 @@ design/shots/
 HANDOFF*.md
 /dist/
 /build/
+packaging/webview2-setup.exe
+packaging/ChineseSimplified.isl

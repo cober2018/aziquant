@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 
 def main() -> None:
     if "--child" in sys.argv:  # 跑脚本的那个进程，见 runner.start
         from zsbt import runner
         return runner.child()
+    if sys.platform == "win32":
+        from zsbt import win
+        if not win.ready_to_open():
+            return
     import threading
 
     import webview
@@ -22,8 +27,14 @@ def main() -> None:
         srv = server.make_server(app)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     webview.settings["ALLOW_DOWNLOADS"] = True  # 「存成文件」
-    webview.create_window("知数回测", server.url_of(app, srv), width=1360, height=880, min_size=(1100, 700), text_select=True)
-    webview.start(private_mode=False, localization={
+    window = webview.create_window("知数回测", server.url_of(app, srv), width=1360, height=880, min_size=(1100, 700), text_select=True)
+    # Mac 上网页的设置由系统管；Windows 上放进数据文件夹，卸载时能一起删干净
+    check = os.environ.get("ZSBT_SELFCHECK")  # 打包以后的自动检查，见 selfcheck.py
+    auto = ()
+    if check:
+        from zsbt import selfcheck
+        auto = (selfcheck.run, (window, Path(check)))
+    webview.start(*auto, private_mode=False, storage_path=str(app.dir / "webview") if sys.platform == "win32" else None, localization={
         "global.ok": "好", "global.cancel": "取消", "global.quit": "退出", "global.quitConfirmation": "要退出吗？", "global.saveFile": "存成文件",
         "cocoa.menu.about": "关于", "cocoa.menu.services": "服务", "cocoa.menu.view": "显示", "cocoa.menu.edit": "编辑",
         "cocoa.menu.hide": "隐藏", "cocoa.menu.hideOthers": "隐藏其他", "cocoa.menu.showAll": "全部显示", "cocoa.menu.quit": "退出",

@@ -21,11 +21,18 @@ from pathlib import Path
 
 import duckdb
 
-from . import check, health, lint, notes, script
+from . import check, health, lint, notes, script, win
 from .market import CUT_OFF
 from .metrics import round_trips, summarize
 
 LOW_MEMORY = 1.6e9  # 全市场 10 年实测要 1.8 GB 左右，可用的比这还少就先建议 3 年
+
+
+def utf8() -> None:
+    """Windows 的命令行默认不是 UTF-8，直接打印中文可能会报错。双击打开时没有命令行，sys.stdout 是 None。"""
+    for f in (sys.stdout, sys.stderr):
+        if f:
+            f.reconfigure(encoding="utf-8", errors="replace")
 
 
 def free_memory() -> int | None:
@@ -44,7 +51,7 @@ def free_memory() -> int | None:
                     (k, ctypes.c_ulonglong) for k in ("total", "free", "a", "b", "c", "d", "e")]
             st = Status(size=ctypes.sizeof(Status))
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
-            return st.free
+            return st.free or None
         return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
         return None
@@ -71,7 +78,7 @@ def data_range(con) -> tuple[date, date]:
 
 def _peak() -> int | None:
     if sys.platform == "win32":
-        return None
+        return win.peak_memory()
     import resource
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return r if sys.platform == "darwin" else r * 1024
@@ -185,28 +192,39 @@ def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, zero: 
 
 def start(spec: dict) -> subprocess.Popen:
     """开一个新进程跑。从 stdout 一行一行读；停止用 .kill()。"""
-    # 打包成软件以后没有单独的 python，软件自己带上 --child 再开一份
-    cmd = [sys.executable, "--child"] if getattr(sys, "frozen", False) else [sys.executable, "-m", "zsbt.runner", "--child"]
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, encoding="utf-8", cwd=Path(__file__).parent.parent)
-    p.stdin.write(json.dumps(spec, ensure_ascii=False))
-    p.stdin.close()
+    if not getattr(sys, "frozen", False):
+        cmd = [sys.executable, "-m", "zsbt.runner", "--child"]
+    elif sys.platform == "win32":  # 带窗口的程序收不到管道里的内容，所以另有一个不带窗口的
+        cmd = [str(Path(sys.executable).with_name("zhishu-runner.exe")), "--child"]
+    else:
+        cmd = [sys.executable, "--child"]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                         cwd=Path(__file__).parent.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))  # 不闪黑窗口
+    p.stdin.write(json.dumps(spec) + "\n")
+    p.stdin.flush()  # 不关：这根管子断了，那边就知道软件已经退出
     return p
 
 
-def _leave_with(parent: int) -> None:
-    """软件退出或者崩了，这边也跟着结束，不留在后台占处理器。"""
-    while os.getppid() == parent:
-        time.sleep(1)
+def _leave_with(pipe: int) -> None:
+    """软件退出或者崩了，管子会断，这边跟着结束，不留在后台占处理器。"""
+    while os.read(pipe, 1024):
+        pass
     os._exit(1)
 
 
 def child() -> None:
-    threading.Thread(target=_leave_with, args=(os.getppid(),), daemon=True).start()
-    spec = json.loads(sys.stdin.read())
-    pipe = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    pipe, none = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+    os.dup2(none, 0)  # 脚本里写了 input() 的话马上报错，不会一直等
+    got = b""
+    while not got.endswith(b"\n"):
+        part = os.read(pipe, 1 << 16)
+        if not part:
+            return
+        got += part
+    threading.Thread(target=_leave_with, args=(pipe,), daemon=True).start()
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # 脚本或别的库直接往屏幕写的东西，不混进结果里
-    work(spec, lambda kind, body: print(json.dumps({"type": kind, **body}, ensure_ascii=False, default=str), file=pipe, flush=True))
+    work(json.loads(got), lambda kind, body: print(json.dumps({"type": kind, **body}, ensure_ascii=False, default=str), file=out, flush=True))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -216,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--start")
     p.add_argument("--end")
     p.add_argument("--cash", type=float, default=1_000_000)
+    utf8()
     a = p.parse_args(argv)
     src = Path(a.script).read_text(encoding="utf-8")
     stop = False

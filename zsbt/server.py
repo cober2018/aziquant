@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 
-from . import api, health, importer, lint, market, notes, rules, runner, sample, secret, strategies, tocode
+from . import __version__, api, health, importer, lint, market, notes, rules, runner, sample, secret, strategies, tocode, win
 from .engine import Context, Engine, day_of
 from .metrics import round_trips, summarize
 
@@ -262,7 +262,7 @@ class App:
         self.sample_path = self.dir / "sample.duckdb"
         self.records_dir = self.dir / "records"
         self.tmp = self.dir / "tmp"
-        self.downloads = Path(downloads) if downloads else Path.home() / "Downloads"
+        self.downloads = Path(downloads) if downloads else win.downloads() if sys.platform == "win32" else Path.home() / "Downloads"
         self.api_base, self.interval = api_base, interval
         self.token = secrets.token_urlsafe(32)
         shutil.rmtree(self.tmp, ignore_errors=True)  # 上次没收拾完的临时文件
@@ -361,7 +361,7 @@ class App:
     def state(self, q) -> dict:
         busy = self.job if self.job and self.job["status"] == "running" else None
         tables = self._tables if self._tables is not None or busy else self.tables()
-        return {"tables": tables or [], "size": self.db_path.stat().st_size if self.db_path.exists() else 0, "job": busy,
+        return {"version": __version__, "tables": tables or [], "size": self.db_path.stat().st_size if self.db_path.exists() else 0, "job": busy,
                 "records": len(list(self.records_dir.glob("*.json"))), "service": bool(self.api_base), "key_tail": self.key_tail()}
 
     def get_job(self, q) -> dict:
@@ -483,7 +483,9 @@ class App:
                 by = f" ORDER BY {importer._q(tc)}" if (tc := importer._time_col(
                     [c for c, _ in importer._columns(con, importer._q(t["id"]))])) and t["rows"] < 5_000_000 else ""
                 target = str(out).replace("'", "''")
-                con.execute(f"COPY (SELECT * EXCLUDE (_ver) FROM {importer._q(t['id'])}{by}) TO '{target}' (FORMAT csv, HEADER)")
+                first = importer._columns(con, importer._q(t["id"]))[0][0]  # 第一个列名前面加上编码标记，Excel 打开时中文才不乱
+                cols = f'{importer._q(first)} AS {importer._q(chr(0xFEFF) + first)}, * EXCLUDE (_ver, {importer._q(first)})'
+                con.execute(f"COPY (SELECT {cols} FROM {importer._q(t['id'])}{by}) TO '{target}' (FORMAT csv, HEADER)")
             self.exported = out
             return {"file": out.name, "folder": self.downloads.name}
 
@@ -493,7 +495,7 @@ class App:
         """只打开刚导出的那个文件所在的文件夹，不接受页面传来的路径。"""
         if not self.exported or not self.exported.exists():
             raise Fail(404, "刚导出的文件已经不在了")
-        cmd = {"darwin": ["open", "-R", str(self.exported)], "win32": ["explorer", f"/select,{self.exported}"]}
+        cmd = {"darwin": ["open", "-R", str(self.exported)], "win32": win.show_in_folder(self.exported)}
         subprocess.Popen(cmd.get(sys.platform, ["xdg-open", str(self.exported.parent)]))
         return {}
 
@@ -801,7 +803,7 @@ class App:
 
     # ---- 接口：回测和记录 ----
     def _build_sample(self) -> None:
-        with tempfile.TemporaryDirectory(dir=self.tmp) as d:
+        with tempfile.TemporaryDirectory(dir=self.tmp, ignore_cleanup_errors=True) as d:
             for f in (self.sample_path, self.sample_path.with_name(self.sample_path.name + ".wal")):
                 f.unlink(missing_ok=True)
             with self.db(self.sample_path) as con:
@@ -971,8 +973,12 @@ class Handler(BaseHTTPRequestHandler):
         self._handle(True)
 
 
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = sys.platform != "win32"  # Windows 上开着它，两个程序能同时占住一个端口
+
+
 def make_server(app: App, port: int = 0) -> ThreadingHTTPServer:
-    srv = ThreadingHTTPServer(("127.0.0.1", port), type("BoundHandler", (Handler,), {"app": app}))
+    srv = Server(("127.0.0.1", port), type("BoundHandler", (Handler,), {"app": app}))
     srv.daemon_threads = True
     return srv
 
@@ -985,7 +991,7 @@ def default_dir() -> Path:
     if sys.platform == "darwin":
         root = Path.home() / "Library/Application Support"
     elif sys.platform == "win32":
-        root = Path(os.environ.get("APPDATA") or Path.home())
+        root = win.data_dir()
     else:
         root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     return root / "zhishu-backtest"
@@ -996,6 +1002,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8765, help="端口，被占用时自动换一个")
     p.add_argument("--data-dir", default=str(default_dir()), help="数据库和记录放在哪个文件夹")
     p.add_argument("--api-base", default=os.environ.get("ZSBT_API_BASE"), help="数据服务的地址，不写就不联网")
+    runner.utf8()
     a = p.parse_args(argv)
     app = App(a.data_dir, a.api_base)
     try:
