@@ -132,7 +132,7 @@ def work(spec: dict, send) -> None:
                       "peak": _peak(), "bench": bench, "records": r.records, "pos": pos,
                       "sum": {**asdict(first[1]), "open_trips": sum(x.closed is None for x in first[2]),
                               "zero": zero},
-                      "notes": notes.script_notes(res, r.unmarked_days()) + [notes.ORDER_SIZE] + [
+                      "notes": notes.script_limits(res, r.panel) + notes.script_notes(res, r.unmarked_days()) + [notes.ORDER_SIZE] + [
                           CUT_OFF.format(a, b) for a, b in r.panel.cut_off.items() if r.panel.ix.keys() & {b}],
                       "names": {c: r.name_of(c) for c in {t.code for t in res.trades}}, "trades": trades})
         if spec.get("health"):

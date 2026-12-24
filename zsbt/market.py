@@ -58,6 +58,12 @@ def _calendar(con, lo: date, hi: date, fallback: list[date]) -> list[date]:
     return sorted(set(fallback))
 
 
+def _limits(con, table: str) -> str:
+    """涨跌停价那两列。有的数据包没有，就当空的，结果页会写明没有拦。"""
+    cols = {r[0] for r in con.execute(f"DESCRIBE {table}").fetchall()}
+    return ", ".join(c if c in cols else f"NULL::DOUBLE {c}" for c in ("up_limit", "down_limit"))
+
+
 def _round(x: float, tick: float) -> float:
     return round(round(x / tick) * tick, 6)
 
@@ -96,7 +102,7 @@ def _stock_days(con, code: str) -> dict[date, tuple]:
     lim: dict[date, tuple] = {}
     if _has_code(con, "daily", code):
         has_adj = "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()]
-        for d, f, up, dn in con.execute(f"""SELECT trade_date, {"adj_factor" if has_adj else "NULL"}, up_limit, down_limit
+        for d, f, up, dn in con.execute(f"""SELECT trade_date, {"adj_factor" if has_adj else "NULL"}, {_limits(con, "daily")}
                 FROM daily WHERE ts_code = ?""", [code]).fetchall():
             lim[d] = (up, dn)
             if f:
@@ -222,7 +228,7 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
     if kind == "stock":
         has_adj = "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()]
         fac = "adj_factor" if has_adj else "1.0"
-        rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, up_limit, down_limit, vol
+        rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {_limits(con, "daily")}, vol
             FROM daily WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         full_stop = set()
         if _has(con, "suspend"):
@@ -236,9 +242,7 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
     elif kind == "etf":
         fac = "coalesce(a.adj_factor, 1.0)" if _has(con, "adj_factor") else "1.0"
         join = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _has(con, "adj_factor") else ""
-        cols = {r[0] for r in con.execute("DESCRIBE fund_daily").fetchall()}
-        up, dn = (c if c in cols else "NULL" for c in ("up_limit", "down_limit"))  # 较早的数据包没有这两列
-        rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {up}, {dn}, vol FROM fund_daily f {join}
+        rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {_limits(con, "fund_daily")}, vol FROM fund_daily f {join}
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         for d, o, h, l, c, f, up, dn, vol in rows:
             bars[d] = Bar(o, h, l, c, factor=f, up_limit=up, down_limit=dn, suspended=not vol)

@@ -66,9 +66,10 @@ def _kind(con, code):
     raise KeyError(code)
 
 
-def _has_limits(con):
-    """ETF 日线里有没有涨跌停价。较早的数据包没有这两列。"""
-    return {"up_limit", "down_limit"} <= {r[0] for r in con.execute("DESCRIBE fund_daily").fetchall()}
+def _limits(con, table):
+    """涨停价、跌停价怎么取。有的数据包没有这两列，就是空的。"""
+    cols = {r[0] for r in con.execute(f"DESCRIBE {table}").fetchall()}
+    return [c if c in cols else "NULL::DOUBLE" for c in ("up_limit", "down_limit")]
 
 
 def _bars_sql(con, code, kind, table):
@@ -77,12 +78,13 @@ def _bars_sql(con, code, kind, table):
         fac = "d.adj_factor" if "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()] else "1.0"
         stop = ("EXISTS (SELECT 1 FROM suspend s WHERE s.ts_code = d.ts_code AND s.trade_date = d.trade_date "
                 "AND s.suspend_type = 'S' AND s.suspend_timing IS NULL)") if _table(con, "suspend") else "FALSE"
-        src = f"""SELECT trade_date d, open o, close c, {fac} f, 0.0 g, up_limit up, down_limit dn,
+        up, dn = _limits(con, "daily")
+        src = f"""SELECT trade_date d, open o, close c, {fac} f, 0.0 g, {up} up, {dn} dn,
                   (coalesce(vol, 0) = 0 OR {stop}) stop FROM daily d WHERE ts_code = $code"""
     elif kind == "etf":
         j = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _table(con, "adj_factor") else ""
         f = "coalesce(a.adj_factor, 1.0)" if j else "1.0"
-        up, dn = ("up_limit", "down_limit") if _has_limits(con) else ("NULL::DOUBLE", "NULL::DOUBLE")
+        up, dn = _limits(con, "fund_daily")
         src = f"""SELECT trade_date d, open o, close c, {f} f, 0.0 g, {up} up, {dn} dn,
                   coalesce(vol, 0) = 0 stop FROM fund_daily {j} WHERE ts_code = $code"""
     elif kind == "cb":
@@ -121,7 +123,8 @@ def _minute_sql(con, kind):
         parts = []
         if _table(con, "daily"):
             f = "adj_factor" if "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()] else "NULL"
-            parts.append(f"SELECT trade_date d, {f}::DOUBLE f1, NULL::DOUBLE f2, up_limit up, down_limit dn FROM daily WHERE ts_code = $code")
+            up, dn = _limits(con, "daily")
+            parts.append(f"SELECT trade_date d, {f}::DOUBLE f1, NULL::DOUBLE f2, {up} up, {dn} dn FROM daily WHERE ts_code = $code")
         if _table(con, "adj_factor"):
             parts.append("SELECT trade_date d, NULL::DOUBLE f1, adj_factor f2, NULL::DOUBLE up, NULL::DOUBLE dn FROM adj_factor WHERE ts_code = $code")
         facts = ("SELECT d, coalesce(max(f2), max(f1)) f, 0.0 g, max(up) up, max(dn) dn, NULL::VARCHAR sym FROM ("
@@ -392,7 +395,7 @@ def check_ledger(con, trades, equity, cash: float, costs: dict | None = None, un
 
     trades：(日期, 代码, 方向, 状态, 数量, 价格, 佣金, 印花税)，按发生顺序；equity：(日期, 资金)。
     costs：{品种: (买佣金率, 卖佣金率, 最低佣金, 滑点比例, 固定滑点, 印花税率或 None)}。返回发现的不一致，空的就是没发现错。
-    unsure：给一个空列表，里面会写上核不了的（ETF 当天没有涨跌停价），这些既不算对，也不算错。
+    unsure：给一个空列表，里面会写上核不了的（股票、ETF 当天没有涨跌停价），这些既不算对，也不算错。
     """
     costs = costs or {k: (r, r, m, s, 0.0, None) for k, (r, m, s) in DEFAULT.items() if k != "future"}
     codes = sorted({t[1] for t in trades})
@@ -433,7 +436,7 @@ def check_ledger(con, trades, equity, cash: float, costs: dict | None = None, un
             rb, rs, mn, slip, slip_abs, fixed = costs[kind[code]]
             shut = b is None or (b[3] is not None and side == "buy" and b[0] >= b[3] - EPS) \
                 or (b[4] is not None and side == "sell" and b[0] <= b[4] + EPS)
-            blind = kind[code] == "etf" and b is not None and (b[3] if side == "buy" else b[4]) is None
+            blind = kind[code] in ("stock", "etf") and b is not None and (b[3] if side == "buy" else b[4]) is None
             if blind and unsure is not None:
                 unsure.append(f"{at} 没有涨跌停价，核不了")
             if status != "filled":

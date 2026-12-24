@@ -46,7 +46,7 @@ def test_limit_notes_per_kind(con):
     def text(code):
         m, res = run(con, code)
         return "\n".join(x for x in notes.notes(res, m) if "除权" not in x)
-    assert text("DEMOETF") == "ETF 未判断涨跌停成交限制"
+    assert text("DEMOETF") == "这份 ETF 数据没有涨跌停价，涨停买入、跌停卖出没有拦，结果可能比实际好"
     assert "估算" in text("DEMOCB") and "2022-08-01" in text("DEMOCB")
     assert "估算" in text("DEMOF") and "保证金按 12%" in text("DEMOF")
     assert text("DEMOA") == notes.ORDER_SIZE  # 数据里有涨跌停价，不用说明
@@ -74,3 +74,35 @@ def test_stock_days_without_limit_prices_are_counted(con):
 def test_health_uses_same_lots_for_hold(con):
     h = health.check(market.load(con, "DEMOF"), "ma_cross", {"code": "DEMOF"})
     assert "最多 1 手" in h.items[0].text and "名义金额不超过本金" in h.items[0].text
+
+
+def test_missing_limit_columns_are_told_not_crashed(con):
+    """股票、ETF 数据没有涨跌停价时照样能跑，结果里写明没有拦；有的时候不写。"""
+    from datetime import date
+
+    from zsbt import script
+    src = ("def initialize(context):\n    run_daily(f)\n\ndef f(context):\n"
+           "    order_target_value('DEMOA', 50000)\n    order_target_value('DEMOETF', 50000)\n")
+
+    def both(c):
+        r = script.Runner(c, src, date(2021, 2, 1), date(2021, 2, 26), cash=200_000)
+        res = r.run()
+        led = [(t.t, t.code, t.side, t.status, t.qty, t.price, t.commission, t.stamp) for t in res.trades]
+        unsure = []
+        assert check.check_ledger(c, led, res.equity, res.cash0, unsure=unsure) == []
+        fill = []
+        for code in ("DEMOA", "DEMOETF"):
+            m, f = run(c, code, "ma_cross")
+            assert check.compare(f, check.verify(c, code, "ma_cross", {"code": code})) == []
+            fill += [x for x in notes.notes(f, m) if "涨跌停价" in x]
+        return notes.script_limits(res, r.panel), fill, {x.split()[1] for x in unsure}
+
+    stock, etf = notes.no_limits("stock"), notes.no_limits("etf")
+    assert stock.startswith("这份股票数据没有涨跌停价，涨停买入、跌停卖出没有拦")
+    assert both(con) == ([etf], [etf], {"DEMOETF"})  # 示例股票有，示例 ETF 没有
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * EXCLUDE (up_limit, down_limit) FROM daily")
+    assert both(c) == ([stock, etf], [stock, etf], {"DEMOA", "DEMOETF"})
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE fund_daily AS SELECT *, open * 1.1 up_limit, open * 0.9 down_limit FROM fund_daily")
+    assert both(c) == ([], [], set())
