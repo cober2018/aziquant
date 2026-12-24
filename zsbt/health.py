@@ -57,24 +57,25 @@ def _costs_for(market: Market, costs) -> dict:
     return base
 
 
-def _run(market, template, params, cash, costs, start, end):
-    res = Engine(market, strategies.make(template)(params), cash=cash, costs=costs, start=start, end=end).run()
+def _run(market, template, params, cash, costs, start, end, lots):
+    res = Engine(market, strategies.make(template)(params), cash=cash, costs=costs, start=start, end=end, lots=lots).run()
     return res, summarize(res, market)
 
 
-def check(market: Market, template: str, params: dict, cash: float = 1_000_000.0,
-          costs: Costs | None = None, start: date | None = None, end: date | None = None) -> Health:
+def check(market: Market, template: str, params: dict, cash: float | None = None,
+          costs: Costs | None = None, start: date | None = None, end: date | None = None,
+          lots: int = rules.DEFAULT_LOTS) -> Health:
     costs = _costs_for(market, costs)
     code = params["code"]
     spec = market.specs[code]
-    res, s = _run(market, template, params, cash, costs, start, end)
+    res, s = _run(market, template, params, cash, costs, start, end, lots)
     trips = round_trips(res, market)
     ok = s.total_return > 0
     items: list[Item] = []
 
     # 1 跑赢一直拿着不动了吗
-    _, bh = _run(market, "buy_hold", {"code": code}, cash, costs, start, end)
-    how = "按 1 倍名义本金一直做多主力连续" if spec.kind == "future" else "第一天开盘买入一直拿到最后"
+    _, bh = _run(market, "buy_hold", {"code": code}, cash, costs, start, end, lots)
+    how = f"同样最多 {lots} 手、名义金额不超过本金，一直做多主力连续" if spec.kind == "future" else "第一天开盘买入一直拿到最后"
     items.append(Item("hold", "跑赢一直拿着不动了吗", PASS if s.total_return >= bh.total_return else FAIL,
                       f"这个规则总收益 {_pct(s.total_return)}，最多回落 {_pct(s.max_drawdown)}；"
                       f"{how}总收益 {_pct(bh.total_return)}，最多回落 {_pct(bh.max_drawdown)}。",
@@ -104,7 +105,7 @@ def check(market: Market, template: str, params: dict, cash: float = 1_000_000.0
         d = max(1, round(abs(v) * PARAM_STEP))
         for nv in (v - d, v + d):
             if nv > 0:
-                variants.append((name, nv, _run(market, template, {**params, name: nv}, cash, costs, start, end)[1].total_return))
+                variants.append((name, nv, _run(market, template, {**params, name: nv}, cash, costs, start, end, lots)[1].total_return))
     if not ok:
         st, text = NA, "原结果没赚钱，这项不用看。"
     elif not variants:
@@ -124,7 +125,7 @@ def check(market: Market, template: str, params: dict, cash: float = 1_000_000.0
         mid = len(days) // 2
         halves = []
         for a, b in ((days[0], days[mid - 1]), (days[mid], days[-1])):
-            r, hs = _run(market, template, params, cash, costs, a, b)
+            r, hs = _run(market, template, params, cash, costs, a, b, lots)
             halves.append((a, b, hs.total_return, len(round_trips(r, market))))
         if any(h[3] < MIN_TRIPS_HALF for h in halves):
             st = FEW
@@ -137,7 +138,7 @@ def check(market: Market, template: str, params: dict, cash: float = 1_000_000.0
                       {"halves": [{"from": str(a), "to": str(b), "return": r, "trips": n} for a, b, r, n in halves]}))
 
     # 5 交易成本翻倍
-    _, dbl = _run(market, template, params, cash, costs.doubled(), start, end)
+    _, dbl = _run(market, template, params, cash, costs.doubled(), start, end, lots)
     if not ok:
         st, text = NA, "原结果没赚钱，这项不用看。"
     else:

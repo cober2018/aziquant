@@ -15,7 +15,7 @@ def _gap(a: float, b: float) -> float:
 class BuyAndHold(Strategy):
     """第一根 K 线开盘买入，一直拿到最后。体检第 1 项拿它比。
 
-    股票、ETF、可转债用全部本金买；期货按 1 倍名义本金做多主力连续。
+    股票、ETF、可转债用全部本金买；期货按设定的手数（默认 1 手）做多主力连续，名义金额不超过本金。
     """
 
     numeric: tuple = ()

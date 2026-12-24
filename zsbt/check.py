@@ -128,11 +128,13 @@ def _fee(x, rate, mn, k):
     return round(max(x * rate * k, mn * k), 2)
 
 
-def verify(con, code: str, template: str, params: dict, cash: float = 1_000_000.0,
+def verify(con, code: str, template: str, params: dict, cash: float | None = None,
            costs: tuple | None = None, scale: float = 1.0,
-           start: date | None = None, end: date | None = None) -> Checked:
+           start: date | None = None, end: date | None = None, lots: int = 1) -> Checked:
     kind, (lot, mult, margin, tplus, can_short, stamp, tick), rows = _series(con, code, template, params)
     rate, mn, slip = costs or DEFAULT[kind]
+    if cash is None:
+        cash = 2_000_000.0 if kind == "future" else 1_000_000.0
     rows = [r for r in rows if (start is None or r[0] >= start) and (end is None or r[0] <= end)]
     fills, rejects, equity = [], [], []
     qty = avg = 0.0
@@ -213,6 +215,8 @@ def verify(con, code: str, template: str, params: dict, cash: float = 1_000_000.
             unit = px * mult * lot
             budget = (cash_ if val is None else min(val, cash_)) if margin is None else (eq if val is None else val)
             n = math.floor(budget / unit + EPS) * lot
+            if margin is not None and val is None:
+                n = min(n, lots)  # 期货没写金额时最多开 lots 手
 
             def fits(k):
                 amt = k * px * mult

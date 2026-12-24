@@ -68,6 +68,14 @@ DEFAULT_COSTS = {
 }
 
 
+DEFAULT_CASH = {"future": 2_000_000.0}  # 期指一手的名义金额常在百万以上
+DEFAULT_LOTS = 1  # 期货每次开仓最多几手
+
+
+def default_cash(spec: Spec) -> float:
+    return DEFAULT_CASH.get(spec.kind, 1_000_000.0)
+
+
 def stamp_rate(spec: Spec, day: date) -> float:
     if not spec.stamp:
         return 0.0

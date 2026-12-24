@@ -8,6 +8,7 @@
 成交规则：开盘价在涨停价买不进、在跌停价卖不出；停牌不成交；T+1 的品种当天买的当天不能卖；
 股票、ETF、可转债全额现金买卖；期货按合约乘数和保证金，可以做空。
 除权：复权因子变了，持仓股数按因子比例调整，相当于分红再投资。
+期货开仓：没写数量时开 lots 手（默认 1 手），名义金额不超过当时的资金。
 期货换月：主力连续换了合约，按两份合约前一天结算价的差调整持仓成本，并收一次平旧开新的佣金。
 """
 from __future__ import annotations
@@ -97,6 +98,7 @@ class Trade:
     stamp: float = 0.0
     action: str = ""  # 开多 / 加多 / 卖出 / 开空 / 平空 / 除权 / 换月
     note: str = ""  # 没成交的原因，或调整说明
+    need_cash: float = 0.0  # 因为钱不够没成交时，本金大约要多少才够一手
 
 
 @dataclass
@@ -176,12 +178,15 @@ class Strategy:
 
 
 class Engine:
-    def __init__(self, market: Market, strategy: Strategy, cash: float = 1_000_000.0,
+    def __init__(self, market: Market, strategy: Strategy, cash: float | None = None,
                  costs: Costs | dict[str, Costs] | None = None,
-                 start: T | None = None, end: T | None = None):
+                 start: T | None = None, end: T | None = None, lots: int = rules.DEFAULT_LOTS):
         self.market = market
         self.strategy = strategy
         self.costs = costs
+        if cash is None:
+            cash = max(rules.default_cash(s) for s in market.specs.values())
+        self.lots = lots
         self.cash0 = self.cash = float(cash)
         self.times = [t for t in market.times
                       if (start is None or day_of(t) >= day_of(start)) and (end is None or day_of(t) <= day_of(end))]
@@ -308,7 +313,11 @@ class Engine:
             budget = self.cash if o.value is None else min(o.value, self.cash)
         else:
             budget = eq if o.value is None else o.value
-        n = math.floor(budget / unit + EPS) * spec.lot if o.qty is None else math.floor(o.qty / spec.lot + EPS) * spec.lot
+        n = math.floor(budget / unit + EPS) * spec.lot
+        if o.qty is not None:
+            n = min(n, math.floor(o.qty / spec.lot + EPS) * spec.lot)
+        elif o.value is None and spec.margin is not None:
+            n = min(n, self.lots)
 
         def ok(k: float) -> bool:
             amt = k * px * spec.multiplier
@@ -321,6 +330,8 @@ class Engine:
             n -= spec.lot
         if n <= 0:
             tr.note = "钱不够开一手" if spec.margin is not None else "钱不够买一手"
+            if budget > EPS:
+                tr.need_cash = self.cash0 * (unit + rules.commission(c, unit)) / budget
             return tr
         amt = n * px * spec.multiplier
         tr.commission = rules.commission(c, amt)

@@ -117,19 +117,19 @@ def test_slippage_buy_higher_sell_lower():
 def test_future_short_margin_and_multiplier():
     spec = rules.future(300.0, margin=0.12)
     bars = {d: Bar(4000.0 - 100 * i, 0, 0, 4000.0 - 100 * i, up_limit=None, down_limit=None) for i, d in enumerate(D)}
-    res = Engine(mk(bars, spec=spec), Script("X", {0: [("sell", {"qty": 1})], 2: [("buy", {})]}), cash=1_000_000,
+    res = Engine(mk(bars, spec=spec), Script("X", {0: [("sell", {"qty": 1})], 2: [("buy", {})]}), cash=2_000_000,
                  costs=Costs(0.0, 0.0, 0.0)).run()
     o, c = fills(res)
     assert (o.action, c.action) == ("开空", "平空")
-    assert res.equity[-1][1] == pytest.approx(1_000_000 + (3900 - 3700) * 300)
+    assert res.equity[-1][1] == pytest.approx(2_000_000 + (3900 - 3700) * 300)
 
 
-def test_future_margin_limits_size():
+def test_future_notional_limits_size():
     spec = rules.future(300.0, margin=0.12)
     bars = {d: Bar(4000.0, 0, 0, 4000.0) for d in D}
-    res = Engine(mk(bars, spec=spec), Script("X", {0: [("buy", {"qty": 5})]}), cash=500_000,
+    res = Engine(mk(bars, spec=spec), Script("X", {0: [("buy", {"qty": 5})]}), cash=5_000_000,
                  costs=Costs(0.0, 0.0, 0.0)).run()
-    assert fills(res)[0].qty == 3  # 每手保证金 14.4 万，50 万最多 3 手
+    assert fills(res)[0].qty == 4  # 每手名义金额 120 万，不超过本金 500 万，最多 4 手
 
 
 def test_future_roll_keeps_pnl_continuous_and_charges_fee():

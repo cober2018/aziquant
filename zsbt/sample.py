@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import random
@@ -85,7 +86,9 @@ def _write_pack(out_dir: Path, package: str, version: str, tables: dict[str, tup
     for fname, (cols, rows) in tables.items():
         con.execute(f"CREATE OR REPLACE TABLE t ({cols})")
         if rows:
-            con.executemany(f"INSERT INTO t VALUES ({', '.join('?' * len(rows[0]))})", rows)
+            with open(work / "t.csv", "w", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerows(rows)
+            con.execute(f"COPY t FROM '{work / 't.csv'}' (FORMAT csv, HEADER false, NULLSTR '')")
         p = root / "data" / f"{fname}.parquet"
         con.execute(f"COPY t TO '{p}' (FORMAT parquet)")
         files.append({"path": f"data/{fname}.parquet", "rows": len(rows), "bytes": p.stat().st_size,

@@ -24,7 +24,7 @@ def test_losing_rule_marks_items_not_applicable(con):
     k = by_key(h)
     assert k["params"].status == health.NA and k["costs"].status == health.NA
     assert k["top3"].status in (health.NA, health.FEW)
-    assert "名义本金" in k["hold"].text  # 期货的「一直拿着」写明怎么比
+    assert "名义金额" in k["hold"].text  # 期货的「一直拿着」写明怎么比
 
 
 def test_short_period_is_few(con):
