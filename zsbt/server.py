@@ -219,7 +219,7 @@ FEW = 50  # 找代码时最多列几个
 
 
 def examples() -> list[dict]:
-    out = [{"id": "ma", "title": "单只均线", "note": "一只股票，看两条均线买卖", "cash": 10_000, "sample": True,
+    out = [{"id": "ma", "title": "单只均线", "note": "一只股票，看两条均线买卖", "cash": 100_000, "sample": True,
             "src": tocode.to_code("ma_cross", {"code": "DEMOA", "short": 5, "long": 20, "max_days": 30})}]
     for name, cash, demo in EXAMPLES:
         src = (Path(__file__).parent / "examples" / f"{name}.py").read_text(encoding="utf-8")

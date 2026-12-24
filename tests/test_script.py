@@ -273,6 +273,15 @@ def f(context):
     assert sell.commission == pytest.approx(max(7, abs(sell.qty) * sell.price * 0.002), abs=0.011) and sell.stamp == 0
 
 
+def test_written_number_decides_how_far_back_to_read(con):
+    """脚本里写明 600，第一天就能取到 600 个交易日，体检上调 20% 也够。"""
+    src = one("log.info(len(attribute_history('DEMOA', N, '1d', ['close'])))").replace("def initialize", "N = 600\n\ndef initialize", 1)
+    for n in (600, 720):
+        r = script.Runner(con, src, date(2024, 6, 3), date(2024, 6, 5), params={"N": n})
+        r.run()
+        assert r.logs[0][2] == str(n)
+
+
 def test_missing_library_and_minute_data_are_told_before_running():
     src = """import numpy, json
 import not_a_lib.x

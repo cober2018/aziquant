@@ -38,7 +38,7 @@
   }
 
   // 「先看一个现成例子」跑的规则：均线交叉模板的默认数字
-  const DEMO = { sample: true, template: 'ma_cross', code: 'DEMOA', params: { short: 5, long: 20, max_days: 30 }, cash: 10000 };
+  const DEMO = { sample: true, template: 'ma_cross', code: 'DEMOA', params: { short: 5, long: 20, max_days: 30 }, cash: 100000 };
 
   // ---------- 状态 ----------
   const S = { app: null, error: null, busy: null, report: null, preview: null, keyEdit: false, grants: null, grantErr: null, sync: {},
