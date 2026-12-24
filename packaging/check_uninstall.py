@@ -34,7 +34,7 @@ def dialogs() -> list[tuple[int, str]]:
         if name.value == "#32770" and u.IsWindowVisible(h):
             words = [text(h)]
             u.EnumChildWindows(h, proc(lambda c, _: words.append(text(c)) or True), 0)
-            if any("知数回测" in w for w in words):
+            if any("知数回测" in w or "要保留" in w for w in words):
                 out.append((h, " / ".join(w for w in words if w)))
         return True
     u.EnumWindows(proc(top), 0)
