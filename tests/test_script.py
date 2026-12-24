@@ -1,8 +1,10 @@
 """写 Python：和填空逐笔一致、账本独立核对、偷看不到未来、报错带行号。"""
 import json
+import shutil
 from datetime import date
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from zsbt import check, importer, lint, market, notes, rules, runner, sample, script
@@ -522,3 +524,20 @@ def test_code_change_table_replaces_the_built_in_list(tmp_path, monkeypatch):
         _, res = go(c, one(f"order_target('{code}', 150)"), start=date(2021, 2, 1), end=date(2021, 3, 31), cash=100_000)
         assert [(t.code, t.qty) for t in res.trades if t.status == "filled"] == [("920001.BJ", 150)]
     c.close()
+
+
+def test_whole_market_run_tells_history_left_under_the_old_code(db, tmp_path):
+    """从全市场选股时照常跑完，结果说明里写出是哪一只。"""
+    path = tmp_path / "cut.duckdb"
+    shutil.copy(db, path)
+    c = duckdb.connect(str(path))
+    c.execute("CREATE TABLE code_change AS SELECT 'OLD' old_code, 'DEMOA' new_code, DATE '2021-03-11' change_date")
+    c.execute("UPDATE daily SET ts_code = 'OLD' WHERE ts_code = 'DEMOA' AND trade_date <= '2021-03-10'")
+    c.close()
+    p = runner.start(spec(str(path), one("order('DEMOB', 100)\nget_all_securities()")))
+    out = [json.loads(x) for x in p.stdout.read().splitlines()]
+    done = next(m for m in out if m["type"] == "done")
+    assert [n for n in done["notes"] if "OLD 后来改成了 DEMOA" in n and "请重新导入" in n]
+    p = runner.start(spec(db, one("order('DEMOB', 100)\nget_all_securities()")))
+    done = next(m for m in map(json.loads, p.stdout.read().splitlines()) if m["type"] == "done")
+    assert not [n for n in done["notes"] if "后来改成了" in n]
