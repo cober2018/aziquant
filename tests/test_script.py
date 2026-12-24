@@ -271,16 +271,17 @@ def test_process_reports_error_line_and_can_be_killed(db):
     last = json.loads(p.stdout.read().splitlines()[-1])
     assert (last["type"], last["line"], last["text"]) == ("error", 6, "除数是 0")
     p = runner.start(spec(db, one("log.info('go')\nwhile True:\n    pass")))
+    assert json.loads(p.stdout.readline())["type"] == "open"
     assert json.loads(p.stdout.readline())["text"] == "go"
     p.kill()
     assert p.wait(5) != 0
 
 
 def test_low_memory_suggests_three_years():
-    first, last, pick = date(2009, 1, 5), date(2026, 12, 23), example("rise")
+    first, last, pick = date(2009, 1, 5), date(2026, 12, 23), runner.whole_market(example("rise"))
     assert runner.suggest(first, last, pick, int(1e9)) == (date(2023, 12, 23), "现在可用内存只有 1.0 GB，先跑最近 3 年，免得电脑卡住")
     assert runner.suggest(first, last, pick, int(8e9)) == (date(2016, 12, 23), "")
-    assert runner.suggest(first, last, example("equal"), int(1e9))[1] == ""
+    assert runner.suggest(first, last, runner.whole_market(example("equal")), int(1e9))[1] == ""
     assert runner.free_memory() > 0
 
 
@@ -380,3 +381,58 @@ def test_checker_rejects_100_star_shares(boards):
     wrong = rows[:k] + [rows[k][:4] + (100,) + rows[k][5:]] + rows[k + 1:]
     assert ledger(boards, res) == []
     assert any("买入数量不合规定" in x for x in check.check_ledger(boards, wrong, res.equity, res.cash0))
+
+
+EVERYTHING = one("""now, info = get_current_data(), get_all_securities()
+for s in ['DEMOA', 'DEMOB', 'DEMOD']:
+    x, y = now[s], get_security_info(s)
+    log.info(s, x.name, x.is_st, x.is_delisting, x.paused, x.day_open, x.high_limit, x.low_limit, x.last_price, vars(y))
+    for fq in ('pre', 'post', None):
+        log.info(get_price(s, end_date=context.previous_date, count=9, fields=['open', 'close', 'volume', 'factor', 'high_limit', 'paused'], fq=fq).to_csv())
+    log.info(attribute_history(s, 5).to_csv())
+log.info(info.to_csv(), get_extras('is_st', ['DEMOA'], end_date=context.previous_date, count=3).to_csv())
+log.info(get_fundamentals(query(valuation)).to_csv(), get_valuation(['DEMOA'], end_date=context.previous_date, count=2).to_csv())
+order_target('DEMOA', 1000 if context.current_dt.day % 2 else 0)
+order_target_value('DEMOB', 30000)""")
+
+
+def test_nothing_from_the_future_reaches_the_script(con):
+    """把某一天以后的价格、因子、ST、退市标记、名称、退市日期全改掉，那天以前脚本看到的和买卖的都不能变。"""
+    cut, seen = date(2021, 6, 30), []
+    for later in (False, True):
+        c = con.cursor()
+        x = f"(trade_date > '{cut}' AND {later})"
+        k = f"CASE WHEN {x} THEN 1.7 ELSE 1 END"
+        cols = {r[0] for r in c.execute("DESCRIBE daily").fetchall()}
+        swap = [f"{n} * {k} AS {n}" for n in ("open", "high", "low", "close", "pre_close", "up_limit", "down_limit", "adj_factor", "vol", "amount") if n in cols]
+        c.execute(f"CREATE OR REPLACE TEMP TABLE daily AS SELECT * REPLACE ({', '.join(swap)}), {x}::INT is_st, {x}::INT is_delisting, "
+                  f"10.0 * {k} AS pe_ttm, (trade_date - DATE '2015-01-05') AS listed_days FROM daily")
+        c.execute(f"CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT DISTINCT ts_code, '{'*ST新名退' if later else '原名'}' AS name, DATE '2015-01-05' list_date, "
+                  f"{'DATE' if later else 'NULL::DATE --'} '2021-07-20' \n AS delist_date FROM daily" + (" WHERE ts_code <> 'DEMOB'" if later else ""))
+        r, res = go(c, EVERYTHING, start=date(2021, 1, 20), end=date(2021, 8, 31))
+        seen.append(([x for x in r.logs if x[0] <= cut and x[1] == "info"], [row(t) for t in res.trades if t.t <= cut], [v for t, v in res.equity if t <= cut]))
+        after = [x for x in r.logs if x[0] > cut]
+        seen[-1] += (after,)
+        c.close()
+    assert len(seen[0][0]) > 1000 and len(seen[0][1]) > 50
+    assert seen[0][:3] == seen[1][:3]
+    assert seen[0][3] != seen[1][3]  # 改动确实生效了
+
+
+def test_renamed_code_is_one_stock_not_a_delisting(con):
+    """换过代码的（真实的有 3 只）：旧代码那份行情是重复的，只算一只；脚本写旧代码时换成新代码，持仓不会变成退市。"""
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily UNION ALL "
+              "SELECT * REPLACE ('OLD' AS ts_code) FROM daily WHERE ts_code = 'DEMOA' AND trade_date <= '2021-03-10'")
+    c.execute("CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT DISTINCT ts_code, '示例' AS name, DATE '2010-01-04' list_date, NULL::DATE delist_date FROM daily WHERE ts_code <> 'OLD'")
+    r, res = go(c, one("log.info(len(get_all_securities()), 'OLD' in get_all_securities().index)\norder_target('OLD', 1000)"), end=date(2021, 5, 31))
+    n = con.execute("SELECT count(DISTINCT ts_code) FROM daily").fetchone()[0]
+    assert {x[2] for x in r.logs if x[1] == "info"} == {f"{n} False"}
+    assert any("后来改成了 DEMOA" in x[2] for x in r.logs)
+    assert {t.code for t in res.trades} == {"DEMOA"} and not [t for t in res.trades if t.status == "delisted"]
+    c.close()
+
+
+def test_name_use_is_reminded():
+    assert [i.warn for i in lint.check(one("x = [s for s in ['A'] if '银行' in get_current_data()[s].name]"))] == [True]
+    assert lint.check(one("x = [s for s in ['A'] if 'ST' not in get_current_data()[s].name and '退' not in get_current_data()[s].name]")) == []

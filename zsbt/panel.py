@@ -51,6 +51,23 @@ class Panel:
             have = {r[0] for r in con.execute("DESCRIBE stock_basic").fetchall()}
             pick = [c if c in have else "NULL" for c in ("name", "list_date", "delist_date")]
             self.basic = {r[0]: r[1:] for r in con.execute(f"SELECT ts_code, {', '.join(pick)} FROM stock_basic").fetchall()}
+        self.listed: dict[str, date] = {}  # 股票 → 上市日。从行情里的上市天数倒推，退没退市的都一样算
+        if "listed_days" in self._cols.get("daily", ()):
+            self.listed = dict(con.execute("SELECT ts_code, min(trade_date) - min_by(listed_days, trade_date)::INTEGER FROM daily "
+                                           "WHERE listed_days IS NOT NULL GROUP BY 1").fetchall())
+        self.renamed = self._renamed()  # 换过代码的：旧代码 → 新代码
+        for c in self.renamed:
+            del self.home[c]
+
+    def _renamed(self) -> dict[str, str]:
+        """换过代码的公司，新代码下面有从头到尾的行情，旧代码那份是重复的，不能当成两只，也不是退市。
+        认法：旧代码最后一个有成交的日子，另一只的收盘价、成交量、成交额都和它一样，而且之后还有行情。"""
+        if not {"vol", "amount"} <= self._cols.get("daily", set()):
+            return {}
+        return dict(self.con.execute("""WITH e AS (SELECT ts_code, max(trade_date) FILTER (vol > 0) d FROM daily GROUP BY 1),
+            o AS (SELECT t.* FROM daily t JOIN e ON e.ts_code = t.ts_code AND e.d = t.trade_date WHERE e.d < (SELECT max(d) FROM e))
+            SELECT o.ts_code, n.ts_code FROM o JOIN daily n ON n.trade_date = o.trade_date AND n.close = o.close AND n.vol = o.vol
+              AND n.amount = o.amount AND n.ts_code <> o.ts_code JOIN e ON e.ts_code = n.ts_code AND e.d > o.trade_date""").fetchall())
 
     def all_of(self, table: str) -> list[str]:
         return sorted(c for c, t in self.home.items() if t == table)

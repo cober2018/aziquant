@@ -21,7 +21,6 @@ import duckdb
 
 from . import check, health, lint, notes, script
 from .metrics import round_trips, summarize
-from .panel import WARMUP
 
 LOW_MEMORY = 1.6e9  # 全市场 10 年实测要 1.8 GB 左右，可用的比这还少就先建议 3 年
 
@@ -56,9 +55,9 @@ def years_back(last: date, years: int) -> date:
     return date(last.year - years, last.month, min(last.day, 28))
 
 
-def suggest(first: date, last: date, src: str, free: int | None) -> tuple[date, str]:
+def suggest(first: date, last: date, whole: bool, free: int | None) -> tuple[date, str]:
     """默认从哪天开始，和为什么。"""
-    if whole_market(src) and free is not None and free < LOW_MEMORY:
+    if whole and free is not None and free < LOW_MEMORY:
         return max(first, years_back(last, 3)), f"现在可用内存只有 {free / 1e9:.1f} GB，先跑最近 3 年，免得电脑卡住"
     return max(first, years_back(last, 10)), ""
 
@@ -89,12 +88,13 @@ def work(spec: dict, send) -> None:
             send("step", {"done": k, "total": n, "day": d})
 
     con = duckdb.connect(spec["db"], read_only=True)
+    send("open", {})
     con.execute("SET memory_limit = '512MB'")
     src, start, end = spec["src"], date.fromisoformat(spec["start"]), date.fromisoformat(spec["end"])
     pos: list = []
 
     def watch(k, n, d):
-        now = [[c, p.qty, p.avg, p.opened] for c, p in r.pos.items()]
+        now = [[c, p.qty, p.avg, p.opened, int(cur[c].is_delisting)] for c, p in r.pos.items()]
         if not pos or pos[-1][1:] != [now, r.cash]:
             pos.append([d, now, r.cash])
         step(k, n, d)
@@ -102,6 +102,7 @@ def work(spec: dict, send) -> None:
     try:
         r = script.Runner(con, src, start, end, cash=spec["cash"], on_step=watch,
                           on_log=lambda d, level, text: send("log", {"day": d, "level": level, "text": text}))
+        cur = script._CurrentData(r)
         res = r.run()
         first = res, summarize(res, r.market), round_trips(res, r.market)
         bench = _bench(r)
@@ -111,13 +112,19 @@ def work(spec: dict, send) -> None:
             o = float(opens[r.panel.day_ix[t.t], r.panel.ix[t.code]])
             pnl = [x.pnl for x in first[2] if x.code == t.code and x.closed == t.t] if t.side == "sell" else []
             trades.append({**asdict(t), "open": o if o == o else None, "pnl": sum(pnl) if pnl else None})
+        times = sum(t.status == "delisted" for t in res.trades)
+        zero = None
+        if times:
+            z = script.Runner(con, src, start, end, cash=spec["cash"], panel=r.panel, delist_zero=True).run().equity[-1][1]
+            zero = {"times": times, "final": z, "ret": z / res.cash0 - 1}
         send("done", {"cash": res.cash0, "equity": res.equity, "codes": len(r.panel.codes), "seconds": time.time() - t0,
                       "peak": _peak(), "bench": bench, "records": r.records, "pos": pos,
-                      "sum": {**asdict(first[1]), "open_trips": sum(x.closed is None for x in first[2])},
-                      "notes": notes.script_notes(res, r.unmarked_days()),
+                      "sum": {**asdict(first[1]), "open_trips": sum(x.closed is None for x in first[2]),
+                              "zero": zero},
+                      "notes": notes.script_notes(res, r.unmarked_days()) + [notes.ORDER_SIZE],
                       "names": {c: r.name_of(c) for c in {t.code for t in res.trades}}, "trades": trades})
         if spec.get("health"):
-            _health(con, spec, r, first, bench, send)
+            _health(con, spec, r, first, bench, zero, send)
     except script.ScriptError as e:
         send("error", {"line": e.line, "text": e.text})
     except MemoryError:
@@ -146,7 +153,7 @@ def _bench(r: script.Runner) -> dict | None:
     return {"code": r.benchmark, "name": r.name_of(r.benchmark), "ret": vals[-1] - 1, "dd": dd, "vals": [v * r.cash0 for v in vals]}
 
 
-def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, send) -> None:
+def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, zero: dict | None, send) -> None:
     numbers = lint.constants(spec["src"])
     days = [t for t, _ in first[0].equity]
     total = 1 + (2 if len(days) >= health.MIN_DAYS_SPLIT else 0) + 2 * sum(bool(v) for v in numbers.values())
@@ -154,18 +161,17 @@ def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, send) 
     send("hstep", {"done": 0, "total": total})
 
     def run(change=None, a=None, b=None, doubled=False):
-        # 参数改大以后，可能要更早的数据；够用就接着用已经读好的那份
-        biggest = max([abs(v) for v in (change or {}).values()], default=0)
-        same = a in (None, days[0]) and biggest * 1.6 + 30 <= WARMUP
+        # 接着用已经读好的行情：它从回测开始前很久读起，参数加大 20% 也够用
         x = script.Runner(con, spec["src"], a or days[0], b or days[-1], cash=spec["cash"], params=change,
-                          scale=2.0 if doubled else 1.0, panel=r.panel if same and b in (None, days[-1]) else None)
+                          scale=2.0 if doubled else 1.0, panel=r.panel)
         res = x.run()
         out = res, summarize(res, x.market), round_trips(res, x.market)
         done[0] += 1
         send("hstep", {"done": min(done[0], total), "total": total})
         return out
 
-    h = health.check_script(run, first, numbers, (bench["name"], bench["ret"], bench["dd"]) if bench else None)
+    h = health.check_script(run, first, numbers, (bench["name"], bench["ret"], bench["dd"]) if bench else None,
+                            (zero["times"], zero["final"]) if zero else None)
     send("health", {"n": h.checked, "passed": h.passed, "made": h.profitable, "items": [asdict(i) for i in h.items]})
 
 
@@ -202,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     with duckdb.connect(a.db, read_only=True) as con:
         first, last = data_range(con)
-    begin, why = suggest(first, last, src, free_memory())
+    begin, why = suggest(first, last, whole_market(src), free_memory())
     if a.start is None and why:
         print(why)
     out: dict = {}

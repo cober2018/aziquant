@@ -20,6 +20,10 @@ def cash_note(res: Result, market: Market) -> str | None:
             f"请把本金调到 {wan} 万以上")
 
 
+ORDER_SIZE = ("股票的申报数量按 2026-07-06 起施行的交易规则算，历史上略有不同。"
+              "没有判断单笔数量上限（科创板限价单 10 万股、创业板 30 万股、其他 100 万股），实际超过时要拆成几笔")
+
+
 def script_notes(res: Result, unmarked: int = 0) -> list[str]:
     """写 Python 的结果要写明的事。unmarked：多少个交易日没有退市整理期标记。"""
     out = []
@@ -47,6 +51,7 @@ def notes(res: Result, market: Market) -> list[str]:
         out.append("分钟线：信号在这一分钟收盘后发出，下一分钟开盘成交；下一分钟没有人成交时，单子作废")
     for code, spec in market.specs.items():
         if spec.kind == "stock":
+            out.append(ORDER_SIZE)
             days = {day_of(t) for t, b in market.bars[code].items()
                     if day_of(res.start) <= day_of(t) <= day_of(res.end) and not b.suspended
                     and (b.up_limit is None or b.down_limit is None)}

@@ -18,6 +18,7 @@ MIN_TRIPS_TOP3 = 10
 MIN_TRIPS_HALF = 3
 MIN_DAYS_SPLIT = 480
 PARAM_STEP = 0.2
+MAX_DELIST_LOSS = 0.1  # 退市的股票按 0 算，期末少了 10% 以上算没通过
 
 
 @dataclass
@@ -91,8 +92,10 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
     return _judge(run, first, hold, numbers, spec.stamp, "这个规则没有可以改的数字。")
 
 
-def check_script(run, first, numbers: dict, bench: tuple[str, float, float] | None) -> Health:
-    """写 Python 的体检。run(改动的参数, 开始, 结束, 成本翻倍) → (结果, 汇总, 完整交易)；bench：(名称, 总收益, 最多回落)。"""
+def check_script(run, first, numbers: dict, bench: tuple[str, float, float] | None,
+                 zero: tuple[int, float] | None = None) -> Health:
+    """写 Python 的体检。run(改动的参数, 开始, 结束, 成本翻倍) → (结果, 汇总, 完整交易)；bench：(名称, 总收益, 最多回落)；
+    zero：(碰到几次退市, 退市的股票按 0 算的期末)，没碰到是 None。"""
     s = first[1]
     title = "跑赢你写的那个比较对象了吗"
     if bench is None:
@@ -104,7 +107,16 @@ def check_script(run, first, numbers: dict, bench: tuple[str, float, float] | No
                     f"这个脚本总收益 {_pct(s.total_return)}，最多回落 {_pct(s.max_drawdown)}；"
                     f"同一段时间{name}涨跌 {_pct(ret)}，最多回落 {_pct(dd)}。",
                     {"rule": s.total_return, "hold": ret, "rule_dd": s.max_drawdown, "hold_dd": dd})
-    return _judge(run, first, hold, numbers, True, "脚本开头没有写成「大写名字 = 数字」的参数，没有可以改的数字。")
+    h = _judge(run, first, hold, numbers, True, "脚本开头没有写成「大写名字 = 数字」的参数，没有可以改的数字。")
+    if zero is None:
+        st, text, nums = NA, "手里的股票没有碰到退市。", {"times": 0, "final": None}
+    else:
+        times, final = zero
+        st = PASS if final >= s.final * (1 - MAX_DELIST_LOSS) else FAIL
+        text = f"碰到 {times} 次退市。这些股票按最后收盘价算，期末 {s.final:,.0f} 元；按 0 算，期末 {final:,.0f} 元。"
+        nums = {"times": times, "final": final}
+    h.items.append(Item("delist", "手里的股票退市", st, text, nums))
+    return h
 
 
 def _judge(run, first, hold: Item, numbers: dict, stamp: bool, no_numbers: str) -> Health:

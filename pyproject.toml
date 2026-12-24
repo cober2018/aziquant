@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 packages = ["zsbt"]
 
 [tool.setuptools.package-data]
-zsbt = ["ui/*"]
+zsbt = ["ui/*", "examples/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

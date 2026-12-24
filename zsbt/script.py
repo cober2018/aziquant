@@ -279,7 +279,7 @@ class _Now:
 
     @property
     def name(self):
-        return self._r.name_of(self._c, self.is_st)
+        return ("退市" if self.is_delisting else "ST" if self.is_st else "") + self._r.out(self._c)
 
 
 class _CurrentData(dict):
@@ -472,6 +472,9 @@ class Runner(Engine):
             a, b = (".SH", ".SZ") if s[0] in "569" or s[:2] == "11" else (".SZ", ".SH")
             tries = [s + a, s + b, s + ".BJ"]
         for t in tries:
+            if t in self.panel.renamed:
+                self.write("warn", f"{t} 后来改成了 {self.panel.renamed[t]}，这里按新代码算")
+                t = self.panel.renamed[t]
             if t in self.panel.home:
                 self._norm[code] = t
                 return t
@@ -489,10 +492,10 @@ class Runner(Engine):
             self.panel.add(new)
         return got
 
-    def name_of(self, code: str, st: bool = False) -> str:
-        """名称表里是现在的名字，会带上后来才有的 ST 和「退」，所以去掉，再按当天是不是 ST 加回来。"""
+    def name_of(self, code: str) -> str:
+        """软件自己写说明时用的名称。名称表里是现在的名字，改名、ST、退市都是后来的事，所以不给脚本：脚本拿到的是代码。"""
         name = re.sub(r"^(S\*ST|SST|\*ST|ST|退市)|退$", "", (self.panel.basic.get(code) or ("",))[0] or "")
-        return ("ST" if st else "") + name if name else self.out(code)
+        return name or self.out(code)
 
     # ---- 时间 ----
     @property
@@ -709,6 +712,15 @@ class Runner(Engine):
         out = {s: one(s) for s in security}
         return pd.concat(out) if df else out
 
+    def _listed(self, c: str) -> date:
+        return self.panel.listed.get(c) or self.panel.basic.get(c, (None, None))[1] or self.panel.first[c]
+
+    def _alive(self, c: str, day: date) -> bool:
+        """这一天已经上市、还没退市。名单表里没有的，最后一天有行情之后就算不在了。"""
+        p = self.panel
+        gone = p.basic[c][2] if c in p.basic else p.last[c] if p.basic and p.home[c] == "daily" else None
+        return self._listed(c) <= day and (gone is None or day <= gone)
+
     def get_all_securities(self, types=("stock",), date=None):
         types = [types] if isinstance(types, str) else list(types) or ["stock"]
         i = self.seen if date is None else self._row(date, "date")
@@ -719,13 +731,9 @@ class Runner(Engine):
             if table is None:
                 raise ScriptError(f"这一版没有 {t} 这类标的，能用的有：stock、etf、index")
             for c in p.all_of(table):
-                _, listed, gone = p.basic.get(c, (None, None, None))
-                a = listed or p.first[c]
-                # 名单表里没有的，是已经退市的：最后一天有行情之后就不在名单里
-                b = gone or (p.last[c] if table == "daily" and p.basic and c not in p.basic else None)
-                if a <= day and (b is None or day <= b):
+                if self._alive(c, day):
                     # 退市日期是事后才知道的，不能给脚本：还在名单里的，一律写没有退市
-                    rows.append((self.out(c), self.name_of(c), c.split(".")[0], a, _FAR, t))
+                    rows.append((self.out(c), self.out(c), c.split(".")[0], self._listed(c), _FAR, t))
             if table == "daily":
                 p.add(p.all_of(table))
         return pd.DataFrame([r[1:] for r in rows], index=[r[0] for r in rows],
@@ -733,10 +741,10 @@ class Runner(Engine):
 
     def get_security_info(self, code, date=None):
         c = self.need([code])[0]
-        _, listed, gone = self.panel.basic.get(c, (None, None, None))
+        gone = self.panel.basic.get(c, (None, None, None))[2]
         kind = {"daily": "stock", "fund_daily": "etf", "index_daily": "index"}[self.panel.home[c]]
-        return SimpleNamespace(code=self.out(c), display_name=self.name_of(c), name=c.split(".")[0], type=kind,
-                               start_date=listed or self.panel.first[c], end_date=gone if gone and gone < self.today else _FAR)
+        return SimpleNamespace(code=self.out(c), display_name=self.out(c), name=c.split(".")[0], type=kind,
+                               start_date=self._listed(c), end_date=gone if gone and gone < self.today else _FAR)
 
     def get_extras(self, info, security_list, start_date=None, end_date=None, df=True, count=None):
         if info != "is_st":
@@ -788,7 +796,7 @@ class Runner(Engine):
         t = self._valuation(stocks, i)
         # 当时已经上市、还没退市的
         day = p.days[i]
-        t = t[[p.first[c] <= day and (c in p.basic or not p.basic or day <= p.last[c]) for c in stocks]]
+        t = t[[p.first[c] <= day and self._alive(c, day) for c in stocks]]
         for w in q.where:
             t = t[w.f(t)]
         if q.sort:

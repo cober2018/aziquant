@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 
-from . import api, health, importer, market, notes, rules, sample, secret, strategies
+from . import api, health, importer, lint, market, notes, rules, runner, sample, secret, strategies, tocode
 from .engine import Context, Engine, day_of
 from .metrics import round_trips, summarize
 
@@ -204,10 +204,53 @@ def run_spec(m: market.Market, s: dict) -> dict:
 
 
 def brief(rec: dict) -> dict:
-    """记录列表里用到的那几项。"""
+    """记录列表里用到的那几项。写 Python 的体检中途停了的话，health 是 None。"""
     h = rec["health"]
     return {"id": rec["id"], "saved_at": rec["saved_at"], "rule": rec["rule"], "sum": rec["sum"],
-            "health": {k: h[k] for k in ("n", "passed", "made")}}
+            "health": h and {k: h[k] for k in ("n", "passed", "made")}}
+
+
+# 例子：（文件名, 本金, 用不用示例数据）
+EXAMPLES = (("equal", 200_000, True), ("rise", 1_000_000, False), ("fall", 1_000_000, False))
+FEW = 50  # 找代码时最多列几个
+
+
+def examples() -> list[dict]:
+    out = [{"id": "ma", "title": "单只均线", "note": "一只股票，看两条均线买卖", "cash": 10_000, "sample": True,
+            "src": tocode.to_code("ma_cross", {"code": "DEMOA", "short": 5, "long": 20, "max_days": 30})}]
+    for name, cash, demo in EXAMPLES:
+        src = (Path(__file__).parent / "examples" / f"{name}.py").read_text(encoding="utf-8")
+        title, _, note = src.split("\n", 1)[0].lstrip("# ").partition("：")
+        out.append({"id": name, "title": title, "note": note, "cash": cash, "sample": demo, "src": src})
+    return out
+
+
+def python_result(run: dict, d: dict) -> dict:
+    """把脚本进程送回来的东西整理成页面要的样子。"""
+    dates = [t for t, _ in d["equity"]]
+    at = {t: i for i, t in enumerate(dates)}
+    names = {c: DEMO_NAMES.get(c, n) for c, n in d["names"].items()}
+    s, b, trades = d["sum"], d["bench"], []
+    slip = 0.0
+    for t in d["trades"]:
+        if t["status"] == "filled":
+            slip += abs(t["price"] - t["open"]) * t["qty"]
+        line = re.search(r"第 (\d+) 行", t["reason"])
+        trades.append({"i": at[t["t"]], **{k: t[k] for k in ("code", "side", "status", "price", "open", "qty", "amount", "note", "pnl")},
+                       "fee": t["commission"] + t["stamp"], "line": int(line[1]) if line else 0,
+                       "why_not": why_not(t["note"]) if t["status"] == "rejected" else None})
+    return {
+        "id": uuid.uuid4().hex, "src": run["src"],
+        "rule": {"template": "python", "name": run["title"], "kind": "stock", "sample": run["sample"], "cash": d["cash"],
+                 "start": dates[0], "end": dates[-1]},
+        "sum": {"ret": s["total_return"], "annual": s["annual_return"], "dd": s["max_drawdown"], "dd_from": at.get(s["dd_peak"]),
+                "dd_to": at.get(s["dd_trough"]), "trades": s["trades"], "trips": s["round_trips"], "open_trips": s["open_trips"],
+                "fees": s["fees"], "slip": slip, "final": s["final"], "zero": s["zero"],
+                "missed": sum(t["status"] == "rejected" for t in trades)},
+        "bench": b and {**b, "name": DEMO_NAMES.get(b["code"], b["name"])}, "health": None, "notes": d["notes"],
+        "dates": dates, "equity": [v for _, v in d["equity"]], "names": names, "records": d["records"], "trades": trades,
+        "pos": [[at[day], [[c, q, a, at[o], x] for c, q, a, o, x in held], cash] for day, held, cash in d["pos"]],
+    }
 
 
 class App:
@@ -236,6 +279,8 @@ class App:
         self._tail: str | None = None
         self._tail_read = False
         self.exported: Path | None = None
+        self.py: dict | None = None  # 正在跑或刚跑完的脚本
+        self.timing: dict[tuple, float] = {}  # （示例数据, 全市场）→ 上次用了几秒
 
     # ---- 数据库 ----
     @contextmanager
@@ -254,6 +299,8 @@ class App:
         j = self.job
         if j and j["status"] == "running":
             raise Fail(409, f"{j['title']}，等它做完再试")
+        if self.py and self.py["proc"].poll() is None and not self.py["sample"]:
+            raise Fail(409, "脚本正在用这份数据，等它跑完，或者先点停止")
 
     def tables(self) -> list[dict]:
         if self._tables is None:
@@ -548,6 +595,197 @@ class App:
 
         return self.start_job("sync", "正在更新数据", work)
 
+    # ---- 接口：写 Python ----
+    @contextmanager
+    def look(self, demo: bool):
+        """只读地打开数据库：脚本在另一个进程里跑的时候也能看。"""
+        if demo:
+            self.ready_sample()
+        path = self.sample_path if demo else self.db_path
+        if self.job and self.job["status"] == "running" and not demo:
+            raise Fail(409, f"{self.job['title']}，等它做完再试")
+        if not path.exists():
+            raise Fail(400, "还没有导入数据")
+        with self.lock:
+            con = duckdb.connect(str(path), read_only=True)
+            try:
+                yield con
+            finally:
+                con.close()
+
+    def ready_sample(self) -> None:
+        with self.guard:
+            if not self._sample_ready:
+                self._build_sample()
+                self._sample_ready = True
+
+    def codes(self, q) -> dict:
+        word, found = (q.get("q") or "").strip().lower(), []
+        kinds = {"daily": "stock", "fund_daily": "etf", "cb_daily": "cb", "main_continuous_daily": "future", "index_daily": "index"}
+        with self.look(q.get("sample") == "1") as con:
+            names: dict[str, str] = {}
+            for table, col in NAME_COLS:
+                if importer._exists(con, table) and {"ts_code", col} <= {c for c, _ in importer._columns(con, table)}:
+                    names |= {c: n for c, n in con.execute(f"SELECT ts_code, max({col}) FROM {table} GROUP BY 1").fetchall() if n}
+            names |= DEMO_NAMES
+            for table, kind in kinds.items():
+                if importer._exists(con, table):
+                    found += [(c, names.get(c, c), kind, table, str(a), str(b)) for c, a, b in con.execute(
+                        f"SELECT ts_code, min(trade_date), max(trade_date) FROM {table} GROUP BY 1 ORDER BY 1").fetchall()
+                        if word in c.lower() or word in names.get(c, "").lower()]
+        return {"codes": [dict(zip(("code", "name", "kind", "table", "first", "last"), f)) for f in found[:FEW]],
+                "more": max(0, len(found) - FEW)}
+
+    def list_examples(self, q) -> dict:
+        return {"examples": examples()}
+
+    def to_code(self, body) -> dict:
+        s = parse_spec({k: body.get(k) for k in ("template", "params", "code")})
+        try:
+            return {"src": tocode.to_code(s["template"], s["params"])}
+        except ValueError as e:
+            raise Fail(400, str(e)) from None
+
+    @staticmethod
+    def _src(body) -> str:
+        if not isinstance(body.get("src"), str):
+            raise Fail(400, "没有收到代码")
+        return body["src"]
+
+    def py_check(self, body) -> dict:
+        src = self._src(body)
+        return {"issues": [asdict(x) for x in lint.check(src)], "whole_market": runner.whole_market(src)}
+
+    def py_range(self, q) -> dict:
+        demo, whole = q.get("sample") == "1", q.get("whole") == "1"
+        with self.look(demo) as con:
+            first, last = runner.data_range(con) if importer._exists(con, "daily") else (None, None)
+        if first is None:
+            raise Fail(400, "还没有 A股日线，先到「数据」页导入")
+        begin, why = runner.suggest(first, last, whole, runner.free_memory())
+        return {"first": first, "last": last, "start": begin, "why": why, "last_seconds": self.timing.get((demo, whole))}
+
+    def py_run(self, body) -> dict:
+        src, demo = self._src(body), bool(body.get("sample"))
+        issues = lint.check(src)
+        if any(not x.warn for x in issues):
+            raise Fail(400, "代码里有跑不了的地方，先改好再运行", issues=[asdict(x) for x in issues])
+        begin, end = _day(body.get("start"), "开始日期"), _day(body.get("end"), "结束日期")
+        if not begin or not end or begin >= end:
+            raise Fail(400, "开始日期要早于结束日期")
+        cash = _num(body.get("cash"), "本金", 1, 1e12)
+        title = body.get("title") if isinstance(body.get("title"), str) else ""
+        with self.look(demo) as con:
+            if not importer._exists(con, "daily") or not con.execute(
+                    "SELECT 1 FROM daily WHERE trade_date BETWEEN ? AND ? LIMIT 1", [begin, end]).fetchone():
+                raise Fail(400, "这段时间没有 A股日线数据")
+        with self.guard:
+            if self.py and self.py["proc"].poll() is None:
+                raise Fail(409, "上一个脚本还在跑，等它跑完，或者先点停止")
+            if not demo:
+                self.idle()
+            run = {"id": uuid.uuid4().hex, "src": src, "title": title.strip()[:60] or "没起名的脚本", "sample": demo,
+                   "whole": runner.whole_market(src), "status": "running", "done": 0, "total": 0, "day": None, "logs": [],
+                   "error": None, "result": None, "health": None, "health_done": 0, "health_total": 0}
+            with self.lock:  # 等那个进程打开了数据库再放手，免得别处正好用读写方式打开
+                run["proc"] = runner.start({"db": str(self.sample_path if demo else self.db_path), "src": src, "start": str(begin),
+                                            "end": str(end), "cash": cash, "health": True})
+                head = run["proc"].stdout.readline()
+            self.py = run
+        threading.Thread(target=self._follow, args=(run, head), daemon=True).start()
+        return {"id": run["id"]}
+
+    def _follow(self, run: dict, head: str) -> None:
+        """一行一行读脚本进程送回来的东西，直到它结束。"""
+        proc = run["proc"]
+        try:
+            for text in self._lines(head, proc):
+                m = json.loads(text)
+                kind = m.pop("type")
+                if kind == "step":
+                    run.update(m)
+                elif kind == "log":
+                    run["logs"].append(m)
+                elif kind == "error":
+                    run.update(error=m, status="error" if run["result"] is None else run["status"])
+                elif kind == "done":
+                    self.timing[run["sample"], run["whole"]] = round(m["seconds"], 1)
+                    out = python_result(run, m)
+                    self._keep(out)
+                    run.update(result=out["id"], health="running", status="done")
+                elif kind == "hstep":
+                    run.update(health_done=m["done"], health_total=m["total"])
+                elif kind == "health":
+                    if run["result"] in self.results:
+                        self.results[run["result"]]["health"] = m
+                    run["health"] = "done"
+        except Exception as e:
+            log_error(e)
+            proc.kill()
+        proc.wait()
+        if run["status"] == "running":
+            run.update(status="error", error={"line": 0, "text": "脚本中途断了，可能是内存不够。把时间缩短一些再试"})
+        if run["health"] == "running":
+            run["health"] = None
+
+    @staticmethod
+    def _lines(head, proc):
+        if head:
+            yield head
+            yield from proc.stdout
+
+    def _py(self, rid) -> dict:
+        if not self.py or self.py["id"] != rid:
+            raise Fail(404, "没有这次运行")
+        return self.py
+
+    def py_job(self, q) -> dict:
+        run, after = self._py(q.get("id")), q.get("after", "0")
+        return {**{k: run[k] for k in ("status", "done", "total", "day", "error", "result", "health", "health_done", "health_total")},
+                "logs": run["logs"][int(after) if after.isdigit() else 0:]}
+
+    def py_stop(self, body) -> dict:
+        run = self._py(body.get("id"))
+        if run["proc"].poll() is None:
+            if run["status"] == "running":
+                run["status"] = "stopped"
+            run["proc"].kill()
+            run["proc"].wait()
+        return {}
+
+    def _any_result(self, rid) -> dict:
+        return self.results.get(rid) or self.get_record({"id": rid})
+
+    def py_result(self, q) -> dict:
+        r = self._any_result(q.get("id"))
+        if r["rule"]["template"] != "python":
+            raise Fail(404, "没有这次结果")
+        return r
+
+    def py_bars(self, q) -> dict:
+        """一只股票在这次回测里每天的开高低收。停牌的日子用停牌前的收盘价，上市以前是空。"""
+        r, code = self.py_result(q), q.get("code")
+        if code not in r["names"]:
+            raise Fail(404, "这次回测没有买卖过这一只")
+        with self.look(r["rule"]["sample"]) as con:
+            got = {}
+            for t in ("daily", "fund_daily"):
+                if not got and importer._exists(con, t):
+                    got = {str(d): list(v) for d, *v in con.execute(
+                        f"SELECT trade_date, open, high, low, close FROM {t} WHERE ts_code = ? AND trade_date <= ? AND coalesce(vol, 0) > 0 ORDER BY 1",
+                        [code, r["dates"][-1]]).fetchall()}
+        if not got:
+            raise Fail(404, "数据里已经没有这一只了，看不了 K 线")
+        last = next((v[3] for d, v in reversed(got.items()) if d < r["dates"][0]), None)
+        out = []
+        for d in r["dates"]:
+            if d in got:
+                last = got[d][3]
+                out.append([*got[d], 0])
+            else:
+                out.append(None if last is None else [last] * 4 + [1])
+        return {"bars": out}
+
     # ---- 接口：回测和记录 ----
     def _build_sample(self) -> None:
         with tempfile.TemporaryDirectory(dir=self.tmp) as d:
@@ -560,24 +798,24 @@ class App:
     def backtest(self, body) -> dict:
         s = parse_spec(body)
         if s["sample"]:  # 示例数据单独放一个库，不和用户自己的数据混在一起
-            with self.guard:
-                if not self._sample_ready:
-                    self._build_sample()
-                    self._sample_ready = True
+            self.ready_sample()
         else:
             self.idle()
-        with self.db(self.sample_path if s["sample"] else None) as con:
+        with self.look(s["sample"]) as con:
             try:
                 m = market.load(con, s["code"])
             except KeyError as e:
                 raise Fail(400, e.args[0]) from None
             m.names[s["code"]] = code_name(con, s["code"])
         out = {"id": uuid.uuid4().hex, **run_spec(m, s)}
+        self._keep(out)
+        return out
+
+    def _keep(self, out: dict) -> None:
         with self.guard:
             self.results[out["id"]] = out
             while len(self.results) > 20:
                 self.results.popitem(last=False)
-        return out
 
     def _record(self, rid, suffix: str = ".json") -> Path:
         path = self.records_dir / f"{rid}{suffix}"
@@ -602,6 +840,8 @@ class App:
         r = self.results.get(body.get("id"))
         if r is None:
             raise Fail(404, "这次结果已经不在了，请重新跑一次再存")
+        if self.py and self.py["result"] == r["id"] and self.py["health"] == "running":
+            raise Fail(409, "体检还没算完，算完再存")
         rec = {**r, "saved_at": datetime.now().isoformat(timespec="seconds")}
         path = self.records_dir / f"{r['id']}.json"
         if not path.exists():
@@ -622,12 +862,15 @@ class App:
 
 
 GET = {"/api/state": App.state, "/api/job": App.get_job, "/api/table": App.preview, "/api/grants": App.grants,
-       "/api/records": App.list_records, "/api/record": App.get_record}
+       "/api/records": App.list_records, "/api/record": App.get_record, "/api/codes": App.codes,
+       "/api/examples": App.list_examples, "/api/py/range": App.py_range, "/api/py/job": App.py_job,
+       "/api/py/result": App.py_result, "/api/py/bars": App.py_bars}
 POST = {"/api/inspect": App.inspect, "/api/upload/cancel": App.cancel_upload, "/api/import": App.do_import,
         "/api/table/export": App.export, "/api/table/reveal": App.reveal, "/api/table/delete": App.drop_table,
         "/api/key": App.save_key, "/api/key/forget": App.forget_key, "/api/sync": App.sync, "/api/backtest": App.backtest,
         "/api/records/save": App.save_record, "/api/records/delete": App.delete_record,
-        "/api/records/restore": App.restore_record}
+        "/api/records/restore": App.restore_record, "/api/to-code": App.to_code, "/api/py/check": App.py_check,
+        "/api/py/run": App.py_run, "/api/py/stop": App.py_stop}
 
 
 def log_error(e: BaseException) -> None:
@@ -747,6 +990,8 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if app.py:
+            app.py["proc"].kill()
         srv.server_close()
 
 

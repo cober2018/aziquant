@@ -49,7 +49,7 @@ def test_limit_notes_per_kind(con):
     assert text("DEMOETF") == "ETF 未判断涨跌停成交限制"
     assert "估算" in text("DEMOCB") and "2022-08-01" in text("DEMOCB")
     assert "估算" in text("DEMOF") and "保证金按 12%" in text("DEMOF")
-    assert text("DEMOA") == ""  # 数据里有涨跌停价，不用说明
+    assert text("DEMOA") == notes.ORDER_SIZE  # 数据里有涨跌停价，不用说明
 
 
 def test_dividend_note_only_when_held_through(con):

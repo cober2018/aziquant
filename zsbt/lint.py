@@ -120,6 +120,15 @@ def one_by_one(tree: ast.AST) -> list[Issue]:
     return out
 
 
+def by_name(tree: ast.AST) -> list[Issue]:
+    """用到股票名称的地方。只拿来判断 ST、退市的不提醒，那两样是按当天给的。"""
+    fine = {id(x) for n in ast.walk(tree) if isinstance(n, ast.Compare) and isinstance(n.left, ast.Constant)
+            and n.left.value in ("ST", "*ST", "*", "退", "退市") for x in ast.walk(n)}
+    return [Issue(n.lineno, "数据里没有以前的名称，这里拿到的是代码，前面标着当天是不是 ST、退市。不能按名称里的字选股票", warn=True)
+            for n in ast.walk(tree) if id(n) not in fine and isinstance(n, ast.Attribute)
+            and (n.attr == "display_name" or n.attr == "name" and isinstance(n.value, ast.Subscript))]
+
+
 def check(src: str) -> list[Issue]:
     try:
         tree = ast.parse(src)
@@ -153,7 +162,7 @@ def check(src: str) -> list[Issue]:
             at = at or (n.args[i] if len(n.args) > i else None)
             if isinstance(at, ast.Constant) and isinstance(at.value, str) and phase_of(at.value) is None:
                 out.append(Issue(at.lineno, need_minutes(at.value), time=at.value))
-    out += undefined(src, tree) + one_by_one(tree)
+    out += undefined(src, tree) + one_by_one(tree) + by_name(tree)
     if not own & {"initialize", "handle_data"}:
         out.append(Issue(1, "没找到 initialize 或 handle_data，软件不知道从哪里开始运行"))
     seen, uniq = set(), []

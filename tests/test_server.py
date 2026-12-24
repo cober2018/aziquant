@@ -348,3 +348,80 @@ def test_broken_record_does_not_hide_others(start):
     (c.app.records_dir / f"{'a' * 32}.json").write_text("{坏了")
     got = c.ok("GET", "/api/records")
     assert len(got["records"]) == 1 and got["bad"] == 1
+
+
+# ---- 写 Python ----
+def finish(c, rid, upto="health"):
+    """一直问到跑完（upto='result' 时出结果就停），返回最后一次的回答和全部日志。"""
+    logs, end = [], time.time() + 60
+    while time.time() < end:
+        j = c.ok("GET", f"/api/py/job?id={rid}&after={len(logs)}")
+        logs += j["logs"]
+        if j["status"] in ("error", "stopped") or (j["status"] == "done" and (upto == "result" or j["health"] != "running")):
+            return j, logs
+        time.sleep(0.05)
+    raise AssertionError("没跑完")
+
+
+def py(c, src, **kw):
+    return c.ok("POST", "/api/py/run", {"src": src, "title": "试试", "start": "2021-01-04", "end": "2025-12-31", "cash": 200_000, "sample": True, **kw})["id"]
+
+
+LOOP = "def initialize(context):\n    run_daily(f)\n\ndef f(context):\n    log.info('go')\n    while True:\n        pass\n"
+
+
+def test_python_run_result_health_bars_and_record(start):
+    c = start()
+    ex = {e["id"]: e for e in c.ok("GET", "/api/examples")["examples"]}
+    assert set(ex) == {"ma", "equal", "rise", "fall"} and all("不是推荐" in ex[k]["src"] for k in ("rise", "fall"))
+    j, logs = finish(c, py(c, ex["equal"]["src"].replace("def initialize(context):\n", "def initialize(context):\n    set_benchmark('DEMOIDX')\n")))
+    assert (j["status"], j["health"], j["health_done"]) == ("done", "done", j["health_total"]) and logs
+    r = c.ok("GET", f"/api/py/result?id={j['result']}")
+    assert r["bench"]["name"] == "示例指数" and len(r["bench"]["vals"]) == len(r["dates"]) == len(r["equity"])
+    assert [i["key"] for i in r["health"]["items"]] == ["hold", "top3", "params", "split", "costs", "delist"]
+    assert r["sum"]["zero"] is None and r["names"]["DEMOA"] == "示例股票 A" and all(t["line"] for t in r["trades"] if t["status"] == "filled")
+    # 最后一天：持仓乘收盘价加现金，等于总资金
+    total = r["pos"][-1][2] + sum(q * c.ok("GET", f"/api/py/bars?id={r['id']}&code={k}")["bars"][-1][3] for k, q, *_ in r["pos"][-1][1])
+    assert abs(total - r["equity"][-1]) < 0.01
+    saved = c.ok("POST", "/api/records/save", {"id": r["id"]})
+    assert saved["rule"]["name"] == "试试"
+    again = start()
+    assert again.ok("GET", "/api/records")["records"] == [saved]
+    assert again.ok("GET", f"/api/record?id={r['id']}")["trades"] == r["trades"]
+    assert len(again.ok("GET", f"/api/py/bars?id={r['id']}&code=DEMOB")["bars"]) == len(r["dates"])
+
+
+def test_python_errors_stop_and_one_at_a_time(start):
+    c = start()
+    status, text = c.send("POST", "/api/py/run", {"src": LOOP.replace("pass", "xyz"), "start": "2021-01-04", "end": "2021-02-01", "cash": 1, "sample": True})
+    assert status == 400 and json.loads(text)["issues"][0]["line"] == 7
+    j, _ = finish(c, py(c, LOOP.replace("while True:\n        pass", "1 / len([])")))
+    assert (j["status"], j["error"]) == ("error", {"line": 6, "text": "除数是 0"})
+    rid = py(c, LOOP)
+    assert c.send("POST", "/api/py/run", {"src": LOOP, "start": "2021-01-04", "end": "2021-02-01", "cash": 1, "sample": True})[0] == 409
+    assert c.ok("POST", "/api/backtest", {**RULE, "sample": True})["sum"]["trades"] > 0  # 跑着的时候别的照样能用
+    proc = c.app.py["proc"]
+    c.ok("POST", "/api/py/stop", {"id": rid})
+    assert finish(c, rid)[0]["status"] == "stopped" and proc.poll() is not None
+    assert c.ok("POST", "/api/py/check", {"src": LOOP.replace("run_daily(f)", "run_daily(f, '14:50')")})["issues"][0]["time"] == "14:50"
+
+
+def test_own_data_is_kept_still_while_script_runs(start, packs):
+    c = start()
+    assert c.send("GET", "/api/py/range")[0] == 400  # 还没有数据
+    for p in packs:
+        c.load(p)
+    span = c.ok("GET", "/api/py/range?whole=1")
+    assert span["first"] == "2021-01-04" and span["last"] == "2025-12-31" and span["last_seconds"] is None
+    rid = py(c, LOOP, sample=False)
+    assert c.send("POST", "/api/table/delete", {"table": "daily"})[0] == 409
+    assert c.ok("GET", "/api/codes?q=demoa")["codes"][0]["name"] == "示例股票 A"
+    c.ok("POST", "/api/py/stop", {"id": rid})
+    c.ok("POST", "/api/table/delete", {"table": "daily"})
+
+
+def test_blanks_to_code(start):
+    c = start()
+    src = c.ok("POST", "/api/to-code", {k: RULE[k] for k in ("template", "params", "code")})["src"]
+    assert "FAST = 5" in src and c.ok("POST", "/api/py/check", {"src": src}) == {"issues": [], "whole_market": False}
+    assert c.send("POST", "/api/to-code", {"template": "ma_cross", "code": "X", "params": {"direction": "short"}})[0] == 400
