@@ -449,6 +449,8 @@ class Runner(Engine):
         self.queue: list = []
         self.universe: list[str] = []
         self.benchmark: str | None = None
+        self.asked: str | None = None  # set_benchmark 里写的，数据里不一定有
+        self.known: dict[str, str] = {}  # 名单表以外的名称（ETF、指数），由软件给
         self.volume_ratio: float | None = None
         self.own_costs: dict[str, OrderCost] = {}
         self.own_slip: dict[str | None, PriceRelatedSlippage] = {}
@@ -508,7 +510,7 @@ class Runner(Engine):
     def name_of(self, code: str) -> str:
         """软件自己写说明时用的名称。名称表里是现在的名字，改名、ST、退市都是后来的事，不能给脚本；脚本用 shown。"""
         name = re.sub(r"^(S\*ST|SST|\*ST|ST|退市)|退$", "", (self.panel.basic.get(code) or ("",))[0] or "")
-        return name or self.out(code)
+        return self.known.get(code) or name or self.out(code)
 
     # ---- 时间 ----
     @property
@@ -892,6 +894,8 @@ class Runner(Engine):
         o = o or Order(self, code, 0)
         self._selling = side == "sell"
         tr = self._fill(self.today, engine.Order(code, side, self.today, f"脚本第 {line} 行", **args))
+        if tr.status == "rejected" and tr.note.startswith("停牌") and not self._alive(code, self.today):
+            tr.note = "还没上市，不能买卖" if self.today < self._listed(code) else "已经退市，不能买卖"
         self.trades.append(tr)
         if code in self.pos and abs(self.pos[code].qty) <= EPS:
             del self.pos[code]
@@ -982,6 +986,7 @@ class Runner(Engine):
         def set_benchmark(security):
             if not isinstance(security, str):
                 raise ScriptError("set_benchmark 这一版只支持写一个代码")
+            self.asked = security
             self.benchmark = self.norm(security, None)
             if self.benchmark is None:
                 self.write("warn", f"数据里没有 {security}，结果页不和它比")

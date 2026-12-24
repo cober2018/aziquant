@@ -93,13 +93,14 @@ def check(market: Market, template: str, params: dict, cash: float | None = None
 
 
 def check_script(run, first, numbers: dict, bench: tuple[str, float, float] | None,
-                 zero: tuple[int, float] | None = None) -> Health:
+                 zero: tuple[int, float] | None = None, asked: str | None = None) -> Health:
     """写 Python 的体检。run(改动的参数, 开始, 结束, 成本翻倍) → (结果, 汇总, 完整交易)；bench：(名称, 总收益, 最多回落)；
-    zero：(碰到几次退市, 退市的股票按 0 算的期末)，没碰到是 None。"""
+    zero：(碰到几次退市, 退市的股票按 0 算的期末)，没碰到是 None；asked：脚本里写的比较对象。"""
     s = first[1]
     title = "跑赢你写的那个比较对象了吗"
     if bench is None:
-        hold = Item("hold", title, NA, "脚本里没写和谁比。写上 set_benchmark('代码')，这里就会比。",
+        hold = Item("hold", title, NA, f"脚本里写了和 {asked} 比，可是数据里没有它，或者回测开始时它还没有行情。" if asked else
+                    "脚本里没写和谁比。写上 set_benchmark('代码')，这里就会比。",
                     {"rule": s.total_return, "hold": None, "rule_dd": s.max_drawdown, "hold_dd": None})
     else:
         name, ret, dd = bench

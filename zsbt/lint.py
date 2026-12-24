@@ -70,7 +70,7 @@ def phase_of(time: str) -> str | None:
 
 
 def need_minutes(time: str) -> str:
-    return f"要在 {time} 运行，需要 1 分钟线，现在只有日线"
+    return f"要在 {time} 运行，日线里没有这个时间的价格"
 
 
 SYNTAX = (("expected ':'", "末尾少了一个冒号「:」"), ("was never closed", "有括号没有配对"), ("unterminated string", "引号没有配对"),

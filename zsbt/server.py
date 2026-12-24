@@ -681,6 +681,10 @@ class App:
             if not importer._exists(con, "daily") or not con.execute(
                     "SELECT 1 FROM daily WHERE trade_date BETWEEN ? AND ? LIMIT 1", [begin, end]).fetchone():
                 raise Fail(400, "这段时间没有 A股日线数据")
+            names = dict(DEMO_NAMES)
+            for table, col in (("fund_basic", "name"), ("index_basic", "name")):
+                if importer._exists(con, table) and {"ts_code", col} <= {c for c, _ in importer._columns(con, table)}:
+                    names |= {c: n for c, n in con.execute(f"SELECT ts_code, max({col}) FROM {table} GROUP BY 1").fetchall() if n}
         with self.guard:
             if self.py and self.py["status"] != "running" and self.py["health"] != "running":
                 self.py["proc"].wait()  # 已经送完结果，正在退出
@@ -693,7 +697,7 @@ class App:
                    "error": None, "result": None, "health": None, "health_done": 0, "health_total": 0}
             with self.lock:  # 等那个进程打开了数据库再放手，免得别处正好用读写方式打开
                 run["proc"] = runner.start({"db": str(self.sample_path if demo else self.db_path), "src": src, "start": str(begin),
-                                            "end": str(end), "cash": cash, "health": True})
+                                            "end": str(end), "cash": cash, "health": True, "names": names})
                 head = run["proc"].stdout.readline()
             self.py = run
         threading.Thread(target=self._follow, args=(run, head), daemon=True).start()
@@ -728,7 +732,8 @@ class App:
             proc.kill()
         proc.wait()
         if run["status"] == "running":
-            run.update(status="error", error={"line": 0, "text": "脚本中途断了，可能是内存不够。把时间缩短一些再试"})
+            print(f"脚本进程中途断了，退出码 {proc.returncode}", file=sys.stderr)
+            run.update(status="error", error={"line": 0, "text": "脚本中途断了，可能是电脑内存不够。可以把时间缩短一些再试"})
         if run["health"] == "running":
             run["health"] = None
 

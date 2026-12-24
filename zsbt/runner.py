@@ -12,7 +12,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+import traceback
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
@@ -103,11 +105,12 @@ def work(spec: dict, send) -> None:
     try:
         r = script.Runner(con, src, start, end, cash=spec["cash"], on_step=watch,
                           on_log=lambda d, level, text: send("log", {"day": d, "level": level, "text": text}))
+        r.known = spec.get("names", {})
         cur = script._CurrentData(r)
         res = r.run()
         first = res, summarize(res, r.market), round_trips(res, r.market)
         bench = _bench(r)
-        opens = r.panel.m["open"]
+        opens = r.panel.m.get("open")  # 从头到尾没碰过一只股票时没有
         trades = []
         for t in res.trades:
             o = float(opens[r.panel.day_ix[t.t], r.panel.ix[t.code]])
@@ -131,6 +134,9 @@ def work(spec: dict, send) -> None:
         send("error", {"line": e.line, "text": e.text})
     except MemoryError:
         send("error", {"line": 0, "text": "内存不够了，请把时间缩短一些再跑"})
+    except Exception as e:
+        at = traceback.extract_tb(e.__traceback__)[-1]
+        send("error", {"line": 0, "text": f"软件自己出错了，不是你的代码的问题（{type(e).__name__}，{Path(at.filename).name} 第 {at.lineno} 行）"})
     finally:
         con.close()
 
@@ -173,7 +179,7 @@ def _health(con, spec: dict, r: script.Runner, first, bench: dict | None, zero: 
         return out
 
     h = health.check_script(run, first, numbers, (bench["name"], bench["ret"], bench["dd"]) if bench else None,
-                            (zero["times"], zero["final"]) if zero else None)
+                            (zero["times"], zero["final"]) if zero else None, r.asked)
     send("health", {"n": h.checked, "passed": h.passed, "made": h.profitable, "items": [asdict(i) for i in h.items]})
 
 
@@ -186,7 +192,15 @@ def start(spec: dict) -> subprocess.Popen:
     return p
 
 
+def _leave_with(parent: int) -> None:
+    """软件退出或者崩了，这边也跟着结束，不留在后台占处理器。"""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(1)
+
+
 def _child() -> None:
+    threading.Thread(target=_leave_with, args=(os.getppid(),), daemon=True).start()
     spec = json.loads(sys.stdin.read())
     pipe = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # 脚本或别的库直接往屏幕写的东西，不混进结果里

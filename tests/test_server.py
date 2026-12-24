@@ -379,6 +379,7 @@ def test_python_run_result_health_bars_and_record(start):
     r = c.ok("GET", f"/api/py/result?id={j['result']}")
     assert r["bench"]["name"] == "示例指数" and len(r["bench"]["vals"]) == len(r["dates"]) == len(r["equity"])
     assert [i["key"] for i in r["health"]["items"]] == ["hold", "top3", "params", "split", "costs", "delist"]
+    assert "示例指数涨跌" in r["health"]["items"][0]["text"]
     assert r["sum"]["zero"] is None and r["names"]["DEMOA"] == "示例股票 A" and all(t["line"] for t in r["trades"] if t["status"] == "filled")
     # 最后一天：持仓乘收盘价加现金，等于总资金
     total = r["pos"][-1][2] + sum(q * c.ok("GET", f"/api/py/bars?id={r['id']}&code={k}")["bars"][-1][3] for k, q, *_ in r["pos"][-1][1])

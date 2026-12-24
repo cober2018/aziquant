@@ -1,6 +1,10 @@
 """写 Python：和填空逐笔一致、账本独立核对、偷看不到未来、报错带行号。"""
 import json
+import os
 import shutil
+import subprocess
+import sys
+import time
 from datetime import date
 from pathlib import Path
 
@@ -541,3 +545,37 @@ def test_whole_market_run_tells_history_left_under_the_old_code(db, tmp_path):
     p = runner.start(spec(db, one("order('DEMOB', 100)\nget_all_securities()")))
     done = next(m for m in map(json.loads, p.stdout.read().splitlines()) if m["type"] == "done")
     assert not [n for n in done["notes"] if "后来改成了" in n]
+
+
+def test_script_process_ends_when_the_software_is_gone(db, tmp_path):
+    """开脚本的那个进程没了，跑着死循环的脚本也要自己结束。"""
+    (tmp_path / "p.py").write_text(
+        "import json, sys, os\nfrom zsbt import runner\np = runner.start(json.loads(sys.argv[1]))\nprint(p.pid, p.stdout.readline(), flush=True)\nos._exit(0)\n")
+    root = str(Path(runner.__file__).parent.parent)
+    out = subprocess.run([sys.executable, str(tmp_path / "p.py"), json.dumps(spec(db, one("while True:\n    pass")))],
+                         capture_output=True, text=True, env={**os.environ, "PYTHONPATH": root}, timeout=20).stdout
+    pid = int(out.split()[0])
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    raise AssertionError("脚本进程还在")
+
+
+def test_order_after_delisting_says_so(con):
+    c = con.cursor()
+    c.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily WHERE ts_code <> 'DEMOA' OR trade_date <= '2021-03-10'")
+    c.execute("CREATE OR REPLACE TEMP TABLE stock_basic AS SELECT DISTINCT ts_code, '示例' AS name, DATE '2010-01-04' list_date, "
+              "CASE WHEN ts_code = 'DEMOA' THEN DATE '2021-03-10' END delist_date FROM daily")
+    _, res = go(c, one("order('DEMOA', 100)"), start=date(2021, 3, 8), end=date(2021, 3, 12))
+    assert [t.note for t in res.trades if t.status == "rejected"] == ["已经退市，不能买卖"] * 2
+    c.close()
+
+
+def test_benchmark_not_in_data_is_told(db):
+    p = runner.start({**spec(db, one("pass").replace("def initialize(context):\n", "def initialize(context):\n    set_benchmark('999999.SH')\n"), end=date(2021, 6, 30)), "health": True})
+    h = next(m for m in map(json.loads, p.stdout.read().splitlines()) if m["type"] == "health")
+    assert "999999.SH" in h["items"][0]["text"] and "没写" not in h["items"][0]["text"]
