@@ -4,7 +4,7 @@
 用法：
     python3 check.py 我的策略.py        查一个文件（也支持 .ipynb）
     python3 check.py 策略文件夹          查整个文件夹
-    python3 check.py                    查自带的四个示例
+    python3 check.py                    查自带的示例
 
 只用 Python 自带的库，需要 Python 3.8 或更高版本。
 """
@@ -223,12 +223,24 @@ def is_cost(word):
     return bool(COST_WORD.search(word)) and not NOT_COST.search(word)
 
 
+class _Unwrap(ast.NodeTransformer):
+    """Python 3.8 的下标多包了一层（Index、ExtSlice），拆成和新版本一样，规则才认得。"""
+
+    def visit_Index(self, node):
+        return self.visit(node.value)
+
+    def visit_ExtSlice(self, node):
+        return ast.Tuple([self.visit(x) for x in node.dims], ast.Load())
+
+
 class Checkup:
     def __init__(self, source):
         self.lines = source.splitlines()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             self.tree = ast.parse(source)
+        if sys.version_info < (3, 9):
+            self.tree = ast.fix_missing_locations(_Unwrap().visit(self.tree))
         self.found = {}
         self._small = None
         self.parent, self.nodes = {}, []
