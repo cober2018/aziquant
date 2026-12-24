@@ -150,3 +150,10 @@ def test_costs_doubled_scales_everything():
     assert rules.commission(c, 1000) == 10.0
     assert rules.stamp_tax(rules.STOCK, c, date(2024, 1, 2), 100_000) == 100.0
     assert rules.slipped(rules.STOCK, c, 10.0, "buy") == pytest.approx(10.02)
+
+
+def test_sell_quantity_follows_ex_dividend():
+    """昨天决定卖 1000 股里的 500 股，今天 1 股变 2 股：应当卖 1000 股，而不是还卖 500 股。"""
+    bars = {D[0]: flat(), D[1]: flat(), D[2]: flat(5.0, factor=2.0), D[3]: flat(5.0, factor=2.0)}
+    res = Engine(mk(bars), Script("X", {0: [("buy", {"qty": 1000})], 1: [("sell", {"qty": 500})]}), costs=NOSLIP).run()
+    assert [(t.side, t.qty) for t in fills(res)] == [("buy", 1000), ("sell", 1000)]

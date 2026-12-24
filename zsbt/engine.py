@@ -243,6 +243,9 @@ class Engine:
                 old = p.qty
                 p.qty *= ratio
                 p.avg /= ratio
+                for o in self.pending:  # 昨天收盘后定的卖出股数，也跟着除权折算
+                    if o.code == code and o.qty is not None:
+                        o.qty *= ratio
                 self.trades.append(Trade(t, code, "adjust", "adjust", "除权，按复权因子调整股数",
                                          qty=p.qty - old, action="除权", note=f"{old:g} 股变为 {p.qty:g} 股"))
             if p.offset is not None and abs(b.offset - p.offset) > EPS:

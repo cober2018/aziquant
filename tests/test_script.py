@@ -1,0 +1,283 @@
+"""写 Python：和填空逐笔一致、账本独立核对、偷看不到未来、报错带行号。"""
+import json
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from zsbt import check, importer, lint, runner, sample, script
+from zsbt.engine import Engine
+from zsbt.market import load
+from zsbt.strategies import make
+from zsbt.tocode import to_code
+
+A, B = date(2021, 1, 4), date(2025, 12, 31)
+CODES = ("DEMOA", "DEMOB", "DEMOC", "DEMOD")
+EX = Path(script.__file__).parent / "examples"
+
+
+@pytest.fixture(scope="module")
+def con(tmp_path_factory):
+    d = tmp_path_factory.mktemp("script")
+    c = importer.connect(d / "x.duckdb")
+    assert not importer.import_zip(c, sample.stock_pack(d, codes=CODES)).error
+    c.execute("ALTER TABLE daily ADD COLUMN is_st INTEGER DEFAULT 0")
+    for col in ("total_mv", "circ_mv", "pe", "pe_ttm", "pb", "ps_ttm", "turnover_rate", "total_share", "float_share"):
+        c.execute(f"ALTER TABLE daily ADD COLUMN {col} DOUBLE")
+    c.execute("UPDATE daily SET total_mv = close * 1e5 * (ascii(right(ts_code, 1)) - 64), pe_ttm = 10")
+    yield c
+    c.close()
+
+
+def example(name):
+    return (EX / f"{name}.py").read_text(encoding="utf-8").replace("'DEMOETF'", "'DEMOC', 'DEMOD'").replace("COUNT = 20", "COUNT = 2 ")
+
+
+def go(con, src, start=A, end=B, cash=200_000, **kw):
+    r = script.Runner(con, src, start, end, cash=cash, **kw)
+    return r, r.run()
+
+
+def row(t):
+    return (t.t, t.code, t.side, t.status, t.qty, t.price, t.commission, t.stamp)
+
+
+def ledger(con, res, costs=None):
+    return check.check_ledger(con, [row(t) for t in res.trades], res.equity, res.cash0, costs)
+
+
+BODY = "def initialize(context):\n    run_daily(f, time='{at}')\n\ndef f(context):\n{body}"
+
+
+def one(body, at="09:30"):
+    return BODY.format(at=at, body="".join("    " + x + "\n" for x in body.strip().split("\n")))
+
+
+def fails(con, src, **kw):
+    with pytest.raises(script.ScriptError) as e:
+        go(con, src, **kw)
+    return e.value
+
+
+# ---- 填空变代码 ----
+@pytest.mark.parametrize("code", CODES)
+@pytest.mark.parametrize("tpl,params", [
+    ("ma_cross", {"short": 5, "long": 20, "max_days": 30}), ("ma_cross", {"short": 3, "long": 10}),
+    ("ma_cross", {"short": 2, "long": 60, "max_days": 1}), ("grid", {"step": 3, "units": 10}),
+    ("grid", {"step": 1.5, "units": 4}), ("buy_hold", {})])
+@pytest.mark.parametrize("start", [A, date(2022, 3, 15)])
+def test_code_gives_same_trades_as_blanks(con, code, tpl, params, start):
+    params = {"code": code, **params}
+    old = Engine(load(con, code), make(tpl)(params), cash=100_000, start=start, end=B).run()
+    _, new = go(con, to_code(tpl, params), start=start, cash=100_000)
+    pick = lambda r: [(t.t, t.side, t.status, round(t.qty, 6), round(t.price, 6), t.commission, t.stamp)
+                      for t in r.trades if t.status in ("filled", "rejected")]
+    assert pick(new) == pick(old)
+    assert [d for d, _ in new.equity] == [d for d, _ in old.equity]
+    assert all(abs(x - y) < 1e-4 for (_, x), (_, y) in zip(new.equity, old.equity))
+
+
+# ---- 账本 ----
+@pytest.mark.parametrize("name", ["equal", "pick"])
+def test_examples_pass_independent_ledger_check(con, name):
+    r, res = go(con, example(name))
+    assert sum(t.status == "filled" for t in res.trades) > 50
+    assert ledger(con, res) == []
+
+
+def test_ledger_check_catches_mistakes(con):
+    _, res = go(con, example("equal"))
+    rows = [row(t) for t in res.trades]
+    k = next(i for i, t in enumerate(rows) if t[3] == "filled")
+    wrong = rows[:k] + [rows[k][:5] + (rows[k][5] + 0.02,) + rows[k][6:]] + rows[k + 1:]
+    assert any("成交价" in x for x in check.check_ledger(con, wrong, res.equity, res.cash0))
+    assert check.check_ledger(con, rows[:k] + rows[k + 1:], res.equity, res.cash0)
+
+
+def test_costs_written_in_script_are_used(con):
+    src = one("order_target_value('DEMOA', 50000 if context.current_dt.day % 2 else 0)").replace(
+        "    run_daily", "    set_order_cost(OrderCost(close_tax=0.001, open_commission=0.0003, close_commission=0.0006, min_commission=1), type='stock')\n"
+        "    set_slippage(FixedSlippage(0.02))\n    run_daily", 1)
+    _, res = go(con, src)
+    assert ledger(con, res, {"stock": (0.0003, 0.0006, 1.0, 0.0, 0.01, 0.001)}) == []
+
+
+def test_t_plus_1_and_volume_limit(con):
+    src = one("order('DEMOA', 1000)\norder_target('DEMOA', 0)")
+    _, res = go(con, src, end=date(2021, 1, 4))
+    assert [t.status for t in res.trades] == ["filled", "rejected"] and "T+1" in res.trades[1].note
+    src = "def initialize(context):\n    set_option('order_volume_ratio', 0.0001)\n    run_daily(f)\n\ndef f(context):\n    order('DEMOA', 100000)\n"
+    _, res = go(con, src, end=date(2021, 1, 4), cash=1e8)
+    vol = con.execute("SELECT vol * 100 FROM daily WHERE ts_code = 'DEMOA' AND trade_date = '2021-01-04'").fetchone()[0]
+    assert res.trades[0].qty == int(vol * 0.0001 / 100) * 100
+
+
+def test_order_before_open_fills_at_open_and_after_close_does_not(con):
+    _, res = go(con, one("order('DEMOA', 100)", "09:00"), end=date(2021, 1, 4))
+    assert res.trades[0].status == "filled"
+    r, res = go(con, one("order('DEMOA', 100)", "15:30"), end=date(2021, 1, 4))
+    assert res.trades == [] and "收盘后" in r.logs[0][2]
+
+
+# ---- 看不到未来 ----
+def test_history_stops_yesterday_at_open_and_today_after_close(con):
+    body = "d = attribute_history('DEMOA', 3)\nlog.info(d.index[-1].date() if len(d) else '')\n"
+    for at, col in (("09:30", 1), ("15:30", 0)):
+        r, _ = go(con, one(body, at), start=date(2021, 3, 1), end=date(2021, 3, 31))
+        for day, _, text in r.logs:
+            days = [x[0] for x in con.execute("SELECT trade_date FROM trade_calendar WHERE trade_date <= ? ORDER BY 1 DESC LIMIT 2", [day]).fetchall()]
+            assert text == str(days[col])
+
+
+def test_asking_for_the_future_is_an_error_with_line(con):
+    e = fails(con, one("x = 1\nget_price('DEMOA', count=5, end_date=context.current_dt)"))
+    assert e.line == 6 and "还不知道" in e.text
+    assert "还不知道" in fails(con, one("get_price('DEMOA', start_date='2021-01-04', end_date='2024-01-01')")).text
+
+
+@pytest.mark.parametrize("name", ["equal", "pick"])
+def test_cutting_off_the_future_does_not_change_the_past(con, name):
+    cut = date(2023, 5, 17)
+    _, full = go(con, example(name))
+    _, part = go(con, example(name), end=cut)
+    con2 = con.cursor()
+    con2.execute("CREATE OR REPLACE TEMP TABLE daily AS SELECT * FROM daily WHERE trade_date <= ?", [cut])
+    _, gone = go(con2, example(name), end=cut)
+    con2.close()
+    want = [row(t) for t in full.trades if t.t <= cut]
+    assert [row(t) for t in part.trades] == want == [row(t) for t in gone.trades]
+
+
+# ---- 取数据 ----
+def test_prices_are_adjusted_to_today_and_suspension_is_filled(con):
+    r = script.Runner(con, one("pass"), A, B)
+    r.panel.add(["DEMOA", "DEMOB"])
+    jump = [d for d, f, p in con.execute("SELECT trade_date, adj_factor, lag(adj_factor) OVER (ORDER BY trade_date) FROM daily WHERE ts_code='DEMOA'").fetchall() if p and f != p][0]
+    r.today, r.i, r.phase = jump, r.panel.day_ix[jump], "open"
+    raw = con.execute("SELECT close, adj_factor FROM daily WHERE ts_code='DEMOA' AND trade_date < ? ORDER BY 1 LIMIT 0", [jump]).fetchall()
+    close, f0 = con.execute("SELECT close, adj_factor FROM daily WHERE ts_code='DEMOA' AND trade_date < ? ORDER BY trade_date DESC LIMIT 1", [jump]).fetchone()
+    f1 = con.execute("SELECT adj_factor FROM daily WHERE ts_code='DEMOA' AND trade_date = ?", [jump]).fetchone()[0]
+    assert raw == [] and r.attribute_history("DEMOA", 1)["close"].iloc[0] == pytest.approx(close * f0 / f1)
+    assert r.attribute_history("DEMOA", 1, fq=None)["close"].iloc[0] == close
+    stop = [x[0] for x in con.execute("SELECT trade_date FROM suspend WHERE ts_code='DEMOB' ORDER BY 1").fetchall()]
+    r.today, r.i = stop[-1], r.panel.day_ix[stop[-1]]
+    before = con.execute("SELECT close FROM daily WHERE ts_code='DEMOB' AND trade_date < ? ORDER BY trade_date DESC LIMIT 1", [stop[0]]).fetchone()[0]
+    d = r.get_price("DEMOB", count=3, fields=["open", "close", "volume", "paused"])
+    assert (d["open"] == before).all() and (d["close"] == before).all() and (d["volume"] == 0).all() and (d["paused"] == 1).all()
+    assert r.get_price("DEMOB", count=3, fields=["close"], fill_paused=False)["close"].isna().all()
+    assert not (set(d.index.date) & set(r.attribute_history("DEMOB", 3).index.date))
+    h = r.history(3, "1d", "close", ["DEMOA", "DEMOB"])
+    assert list(h.columns) == ["DEMOA", "DEMOB"] and (h["DEMOB"] == before).all()
+    five = r.get_price("DEMOA", count=2, frequency="5d")
+    ten = r.get_price("DEMOA", count=10)
+    assert five["high"].iloc[-1] == ten["high"].iloc[5:].max() and five["volume"].iloc[0] == pytest.approx(ten["volume"].iloc[:5].sum())
+
+
+def test_valuation_query(con):
+    body = ("q = query(valuation.code, valuation.market_cap).filter(valuation.market_cap > 0, valuation.code.in_(['DEMOA', 'DEMOB', 'DEMOC']))"
+            ".order_by(valuation.market_cap.desc()).limit(2)\ndf = get_fundamentals(q)\nlog.info(list(df['code']), df['market_cap'].iloc[0])\n"
+            "log.info(get_valuation('DEMOA', count=1)['pe_ratio'].iloc[0])")
+    r, _ = go(con, one(body), start=date(2023, 6, 1), end=date(2023, 6, 1))
+    want = con.execute("SELECT ts_code, total_mv / 1e4 FROM daily WHERE trade_date = '2023-05-31' AND ts_code <> 'DEMOD' ORDER BY 2 DESC LIMIT 2").fetchall()
+    assert r.logs[0][2] == f"{[w[0] for w in want]} {want[0][1]}" and r.logs[1][2] == "10.0"
+
+
+# ---- 定时 ----
+def test_weekly_and_monthly_days(con):
+    src = "def initialize(context):\n    run_monthly(a, 1)\n    run_monthly(b, -1)\n    run_weekly(c, 1)\n" + "".join(
+        f"\ndef {x}(context):\n    log.info('{x}')\n" for x in "abc")
+    r, _ = go(con, src, start=date(2021, 3, 10), end=date(2021, 5, 14))
+    got = {x: [d for d, _, t in r.logs if t == x] for x in "abc"}
+    cal = [x[0] for x in con.execute("SELECT trade_date FROM trade_calendar WHERE trade_date BETWEEN '2021-03-10' AND '2021-05-31' ORDER BY 1").fetchall()]
+    month = lambda m: [d for d in cal if d.month == m]
+    assert got["a"] == [month(3)[0], month(4)[0], month(5)[0]]  # 第一个月从开始那天数起
+    assert got["b"] == [month(3)[-1], month(4)[-1]]  # 5 月最后一个交易日在回测结束以后，不会提前运行
+    weeks = {}
+    for d in cal:
+        weeks.setdefault(d.isocalendar()[:2], d)
+    assert got["c"] == [d for d in weeks.values() if d <= date(2021, 5, 14)]
+
+
+# ---- 报错 ----
+def test_lint_lists_everything_with_lines():
+    src = "def initialize(context):\n    run_weekly(f, 1, '14:50')\n\ndef f(context):\n    get_index_stocks('000300.XSHG')\n    x = get_money_flow('a')\n"
+    got = [(i.line, i.time) for i in lint.check(src)]
+    assert got == [(2, "14:50"), (5, ""), (6, "")]
+    assert lint.check("def initialize(context)\n    pass\n")[0].text == "末尾少了一个冒号「:」"
+    assert "没找到 initialize" in lint.check("x = 1")[0].text
+    for f in EX.glob("*.py"):
+        assert lint.check(f.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("body,text", [
+    ("x = 1\ny = x / base", "base 这个名字没有定义过"), ("a = {}\na['q']", "找不到 'q' 这一项"), ("a = 0\n1 / a", "除数是 0"),
+    ("a = 1\norder('NOPE', 100)", "数据里没有 NOPE"), ("a = 1\norder('DEMOA', float('nan'))", "下单数量是空的"),
+    ("import pandas as pd\npd.DataFrame().append(1)", "pd.concat"), ("a = 1\nhistory(5, '1m', 'close', ['DEMOA'])", "需要 1 分钟线")])
+def test_runtime_errors_point_to_the_line(con, body, text):
+    e = fails(con, one(body))
+    assert e.line == 6 and text in e.text
+
+
+def test_params_can_be_changed_and_run_can_be_stopped(con):
+    src = to_code("ma_cross", {"code": "DEMOA", "short": 5, "long": 20})
+    assert lint.constants(src) == {"FAST": 5, "SLOW": 20}
+    _, x = go(con, src, params={"FAST": 3})
+    _, y = go(con, to_code("ma_cross", {"code": "DEMOA", "short": 3, "long": 20}))
+    assert [row(t) for t in x.trades] == [row(t) for t in y.trades]
+    with pytest.raises(script.Stopped):
+        go(con, src, on_step=lambda k, n, d: k < 5)
+
+
+# ---- 没定义过的名字 ----
+def test_undefined_names_are_found_before_running(con):
+    assert set(script.Runner(con, one("pass"), A, B)._names()) - set(lint.NO_DATA) - set(lint.NOT_YET) - {"__name__"} == lint.API
+    got = lint.check(one("x = [i for i in range(3)]\nx[0] = base * 2\nfor k, v in {}.items():\n    lost(k)"))
+    assert [(i.line, i.text, i.warn) for i in got] == [(6, "base 这个名字没有定义过", False), (8, "lost 这个名字没有定义过", False)]
+    ok = "from jqdata import *\nimport math as m\nN = 3\n\ndef initialize(context):\n    global k\n    k = N\n    run_daily(f)\n\ndef f(context):\n    def h(a, *b, **c):\n        return a, b, c, k, m.pi, z\n    z = 1\n    log.info(sorted([1], key=lambda q: -q), h(1), __name__)\n"
+    assert lint.check(ok) == []
+    maybe = "def initialize(context):\n    try:\n        a = xx\n    except NameError:\n        a = 1\n\ndef never(context):\n    return yy\n"
+    assert [(i.line, i.warn) for i in lint.check(maybe)] == [(3, True), (8, True)]
+    assert all(i.warn for i in lint.check("from talib import *\ndef initialize(context):\n    SMA(1)\n"))
+    go(con, maybe, end=date(2021, 1, 8))
+
+
+# ---- 单独的进程 ----
+@pytest.fixture(scope="module")
+def db(con, tmp_path_factory):
+    path = tmp_path_factory.mktemp("run") / "y.duckdb"
+    con.execute(f"ATTACH '{path}' AS y")
+    con.execute("COPY FROM DATABASE x TO y")
+    con.execute("DETACH y")
+    return str(path)
+
+
+def spec(db, src, end=B):
+    return {"db": db, "src": src, "start": str(A), "end": str(end), "cash": 200_000}
+
+
+def test_separate_process_gives_same_result(con, db):
+    src = example("equal") + "\nimport os\nos.write(1, b'junk\\n')\n"
+    p = runner.start(spec(db, src))
+    msgs = [json.loads(x) for x in p.stdout]
+    assert p.wait() == 0 and msgs[-1]["type"] == "done" and any(m["type"] == "step" for m in msgs)
+    _, res = go(con, example("equal"))
+    assert msgs[-1]["equity"] == [[str(d), v] for d, v in res.equity]
+    assert [(t["code"], t["qty"], t["price"]) for t in msgs[-1]["trades"]] == [(t.code, t.qty, t.price) for t in res.trades]
+
+
+def test_process_reports_error_line_and_can_be_killed(db):
+    p = runner.start(spec(db, one("a = 0\n1 / a")))
+    last = json.loads(p.stdout.read().splitlines()[-1])
+    assert (last["type"], last["line"], last["text"]) == ("error", 6, "除数是 0")
+    p = runner.start(spec(db, one("log.info('go')\nwhile True:\n    pass")))
+    assert json.loads(p.stdout.readline())["text"] == "go"
+    p.kill()
+    assert p.wait(5) != 0
+
+
+def test_low_memory_suggests_three_years():
+    first, last, pick = date(2009, 1, 5), date(2026, 12, 23), example("pick")
+    assert runner.suggest(first, last, pick, int(1e9)) == (date(2023, 12, 23), "现在可用内存只有 1.0 GB，先跑最近 3 年，免得电脑卡住")
+    assert runner.suggest(first, last, pick, int(8e9)) == (date(2016, 12, 23), "")
+    assert runner.suggest(first, last, example("equal"), int(1e9))[1] == ""
+    assert runner.free_memory() > 0

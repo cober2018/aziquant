@@ -54,6 +54,8 @@ class Costs:
     min_commission: float = 5.0
     slippage: float = 0.001
     scale: float = 1.0
+    slip_abs: float = 0.0  # 脚本里用 FixedSlippage 写的固定价差（单边，元）
+    stamp: float | None = None  # 脚本里写死的印花税率；None 表示按日期用当时的税率
 
     def doubled(self) -> "Costs":
         return replace(self, scale=self.scale * 2)
@@ -88,7 +90,8 @@ def commission(costs: Costs, amount: float) -> float:
 
 
 def stamp_tax(spec: Spec, costs: Costs, day: date, amount: float) -> float:
-    return round(amount * stamp_rate(spec, day) * costs.scale, 2)
+    rate = costs.stamp if costs.stamp is not None and spec.stamp else stamp_rate(spec, day)
+    return round(amount * rate * costs.scale, 2)
 
 
 def slipped(spec: Spec, costs: Costs, price: float, side: str) -> float:
@@ -96,5 +99,5 @@ def slipped(spec: Spec, costs: Costs, price: float, side: str) -> float:
     if spec.kind == "future":
         d = costs.slippage * costs.scale * spec.tick
     else:
-        d = price * costs.slippage * costs.scale
+        d = (price * costs.slippage + costs.slip_abs) * costs.scale
     return price + d if side == "buy" else price - d

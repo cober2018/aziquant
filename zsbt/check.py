@@ -210,6 +210,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
             if fac is not None and abs(f - fac) > EPS * max(1.0, fac):
                 qty *= f / fac
                 avg /= f / fac
+                pending = [(a, v, None if w is None else w * f / fac) for a, v, w in pending]
             if off is not None and abs(g - off) > EPS:
                 gap = g - off
                 avg -= gap
@@ -360,4 +361,86 @@ def lookahead_probe(run, cuts=None, max_cuts: int = 40) -> list[str]:
     for cut in cuts:
         if view(full, cut) != view(run(cut), cut):
             bad.append(f"截到 {cut} 重跑，到这天为止的信号或成交变了：说明用到了 {cut} 以后的数据")
+    return bad
+
+
+def check_ledger(con, trades, equity, cash: float, costs: dict | None = None) -> list[str]:
+    """核对写 Python 的账本。脚本怎么想的没法重算，但每一笔成交对不对、每天的钱对不对，可以用 SQL 重查。
+
+    trades：(日期, 代码, 方向, 状态, 数量, 价格, 佣金, 印花税)，按发生顺序；equity：(日期, 资金)。
+    costs：{品种: (买佣金率, 卖佣金率, 最低佣金, 滑点比例, 固定滑点, 印花税率或 None)}。返回发现的不一致，空的就是全对。
+    """
+    costs = costs or {k: (r, r, m, s, 0.0, None) for k, (r, m, s) in DEFAULT.items() if k != "future"}
+    codes = sorted({t[1] for t in trades})
+    bad: list[str] = []
+    bars: dict[tuple, tuple] = {}
+    kind: dict[str, str] = {}
+    for code in codes:
+        table, kind[code] = _kind(con, code)
+        for d, o, c, f, _, up, dn, stop, _, _ in con.execute(_bars_sql(con, code, kind[code], table), {"code": code}).fetchall():
+            if not stop:
+                bars[code, d] = (o, c, f or 1.0, up, dn)
+    by_day: dict[date, list] = {}
+    for t in trades:
+        by_day.setdefault(t[0], []).append(t)
+    money = cash
+    qty: dict[str, float] = {}
+    fac: dict[str, float] = {}
+    last: dict[str, float] = {}
+    for d, eq in equity:
+        for code in list(qty):
+            b = bars.get((code, d))
+            if b:
+                qty[code] *= b[2] / fac[code]
+                fac[code] = b[2]
+        fresh: dict[str, float] = {}
+        for _, code, side, status, n, px, fee, tax in by_day.get(d, []):
+            if status == "adjust":
+                continue
+            b, at = bars.get((code, d)), f"{d} {code}"
+            lot, *_, tplus, _, stamp, _ = KIND[kind[code]]
+            rb, rs, mn, slip, slip_abs, fixed = costs[kind[code]]
+            shut = b is None or (b[3] is not None and side == "buy" and b[0] >= b[3] - EPS) \
+                or (b[4] is not None and side == "sell" and b[0] <= b[4] + EPS)
+            if status != "filled":
+                locked = side == "sell" and tplus and qty.get(code, 0) - fresh.get(code, 0) <= EPS
+                poor = side == "buy" and b is not None and b[0] * lot * (1 + slip) + slip_abs * lot + mn > money - EPS
+                small = side == "buy" and b is not None and n == 0
+                if not (shut or locked or poor or small):
+                    bad.append(f"{at} 没成交，但查不出原因")
+                continue
+            if shut:
+                bad.append(f"{at} 停牌或涨跌停，不该成交")
+                continue
+            sign = 1 if side == "buy" else -1
+            want = b[0] + sign * (b[0] * slip + slip_abs)
+            want = min(want, b[3]) if b[3] is not None else want
+            want = max(want, b[4]) if b[4] is not None else want
+            if abs(want - px) > 1e-6:
+                bad.append(f"{at} 成交价应是 {want:.4f}，账本是 {px:.4f}")
+            amt = n * px
+            if abs(round(max(amt * (rb if sign > 0 else rs), mn), 2) - fee) > 0.0101:
+                bad.append(f"{at} 佣金不对")
+            rate = 0.0 if sign > 0 or not stamp else fixed if fixed is not None else (0.001 if d < CUT else 0.0005)
+            if abs(round(amt * rate, 2) - tax) > 0.0101:
+                bad.append(f"{at} 印花税不对")
+            if sign > 0:
+                if abs(n / lot - round(n / lot)) > 1e-6:
+                    bad.append(f"{at} 买入不是整手")
+                fresh[code] = fresh.get(code, 0.0) + n
+                fac[code] = b[2]
+            elif n > qty.get(code, 0.0) - (fresh.get(code, 0.0) if tplus else 0.0) + 1e-6:
+                bad.append(f"{at} 卖出的比能卖的多")
+            qty[code] = qty.get(code, 0.0) + sign * n
+            money -= sign * amt + fee + tax
+            if money < -1e-6:
+                bad.append(f"{at} 现金变成负的")
+            if qty[code] <= 1e-6:
+                del qty[code]
+        for code in qty:
+            if (code, d) in bars:
+                last[code] = bars[code, d][1]
+        mine = money + sum(q * last[c] for c, q in qty.items())
+        if abs(mine - eq) > max(0.01, abs(eq) * 1e-9):
+            bad.append(f"{d} 资金应是 {mine:.2f}，账本是 {eq:.2f}")
     return bad

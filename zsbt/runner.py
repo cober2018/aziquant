@@ -1,0 +1,169 @@
+"""把脚本放在单独的进程里跑：卡住、占满内存、想停下，都不影响界面。
+
+命令行：python -m zsbt.runner 脚本.py --db 数据库 [--start 2017-01-03] [--end 2026-12-23] [--cash 1000000]
+界面用 start()，一行一个 JSON 读进度、日志和结果；停止就是结束那个进程。
+脚本能读写电脑上的文件，这里没有做隔离，所以界面要提醒用户先看懂代码再运行。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+
+import duckdb
+
+from . import check, lint, script
+
+LOW_MEMORY = 1.6e9  # 全市场 10 年实测要 1.8 GB 左右，可用的比这还少就先建议 3 年
+
+
+def free_memory() -> int | None:
+    """现在可用的内存（字节）。查不到返回 None。"""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
+            page = int(re.search(r"page size of (\d+)", out)[1])
+            n = {k: int(v) for k, v in re.findall(r"Pages (free|inactive|speculative|purgeable):\s+(\d+)", out)}
+            return sum(n.values()) * page
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (k, ctypes.c_ulonglong) for k in ("total", "free", "a", "b", "c", "d", "e")]
+            st = Status(size=ctypes.sizeof(Status))
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            return st.free
+        return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def whole_market(src: str) -> bool:
+    return bool(re.search(r"\b(get_all_securities|get_fundamentals)\b", src))
+
+
+def years_back(last: date, years: int) -> date:
+    return date(last.year - years, last.month, min(last.day, 28))
+
+
+def suggest(first: date, last: date, src: str, free: int | None) -> tuple[date, str]:
+    """默认从哪天开始，和为什么。"""
+    if whole_market(src) and free is not None and free < LOW_MEMORY:
+        return max(first, years_back(last, 3)), f"现在可用内存只有 {free / 1e9:.1f} GB，先跑最近 3 年，免得电脑卡住"
+    return max(first, years_back(last, 10)), ""
+
+
+def data_range(con) -> tuple[date, date]:
+    return con.execute("SELECT min(trade_date), max(trade_date) FROM daily").fetchone()
+
+
+def _peak() -> int | None:
+    if sys.platform == "win32":
+        return None
+    import resource
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r if sys.platform == "darwin" else r * 1024
+
+
+def row(t) -> tuple:
+    return (t.t, t.code, t.side, t.status, t.qty, t.price, t.commission, t.stamp)
+
+
+def work(spec: dict, send) -> None:
+    """跑一次。send(类型, 内容)：step 进度 / log 日志 / done 结果 / error 出错。"""
+    t0, last = time.time(), [0.0]
+
+    def step(k, n, d):
+        if time.time() - last[0] > 0.1 or k == n:
+            last[0] = time.time()
+            send("step", {"done": k, "total": n, "day": d})
+
+    con = duckdb.connect(spec["db"], read_only=True)
+    con.execute("SET memory_limit = '512MB'")
+    try:
+        r = script.Runner(con, spec["src"], date.fromisoformat(spec["start"]), date.fromisoformat(spec["end"]),
+                          cash=spec["cash"], params=spec.get("params"), on_step=step,
+                          on_log=lambda d, level, text: send("log", {"day": d, "level": level, "text": text}))
+        res = r.run()
+        send("done", {"cash": res.cash0, "equity": res.equity, "codes": len(r.panel.codes), "seconds": time.time() - t0,
+                      "peak": _peak(), "benchmark": r.benchmark, "records": r.records,
+                      "names": {c: r.name_of(c) for c in {t.code for t in res.trades}},
+                      "trades": [asdict(t) for t in res.trades]})
+    except script.ScriptError as e:
+        send("error", {"line": e.line, "text": e.text})
+    except MemoryError:
+        send("error", {"line": 0, "text": "内存不够了，请把时间缩短一些再跑"})
+    finally:
+        con.close()
+
+
+def start(spec: dict) -> subprocess.Popen:
+    """开一个新进程跑。从 stdout 一行一行读；停止用 .kill()。"""
+    p = subprocess.Popen([sys.executable, "-m", "zsbt.runner", "--child"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True, encoding="utf-8", cwd=Path(__file__).parent.parent)
+    p.stdin.write(json.dumps(spec, ensure_ascii=False))
+    p.stdin.close()
+    return p
+
+
+def _child() -> None:
+    spec = json.loads(sys.stdin.read())
+    pipe = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)  # 脚本或别的库直接往屏幕写的东西，不混进结果里
+    work(spec, lambda kind, body: print(json.dumps({"type": kind, **body}, ensure_ascii=False, default=str), file=pipe, flush=True))
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m zsbt.runner", description="运行一个 Python 脚本，并核对账本")
+    p.add_argument("script")
+    p.add_argument("--db", required=True)
+    p.add_argument("--start")
+    p.add_argument("--end")
+    p.add_argument("--cash", type=float, default=1_000_000)
+    a = p.parse_args(argv)
+    src = Path(a.script).read_text(encoding="utf-8")
+    stop = False
+    for x in lint.check(src):
+        stop = stop or not x.warn
+        print(f"{'提醒' if x.warn else '不能运行'}：第 {x.line} 行，{x.text}")
+    if stop:
+        return 1
+    with duckdb.connect(a.db, read_only=True) as con:
+        first, last = data_range(con)
+    begin, why = suggest(first, last, src, free_memory())
+    if a.start is None and why:
+        print(why)
+    out: dict = {}
+    logs = []
+    work({"db": a.db, "src": src, "start": a.start or str(begin), "end": a.end or str(last), "cash": a.cash},
+         lambda kind, body: logs.append(body) if kind == "log" else out.update({kind: body}))
+    for x in logs[-10:]:
+        print(f"  {x['day']} {x['text']}")
+    if "error" in out:
+        print(f"出错：第 {out['error']['line']} 行，{out['error']['text']}")
+        return 1
+    d = out["done"]
+    n = {s: sum(t["status"] == s for t in d["trades"]) for s in ("filled", "rejected")}
+    print(f"{d['equity'][0][0]} 到 {d['equity'][-1][0]}，读了 {d['codes']} 只，{d['seconds']:.1f} 秒，内存最多 {(d['peak'] or 0) / 1e9:.2f} GB\n"
+          f"本金 {d['cash']:,.0f}，期末 {d['equity'][-1][1]:,.0f}；成交 {n['filled']} 笔，没成交 {n['rejected']} 笔")
+    keys = ("t", "code", "side", "status", "qty", "price", "commission", "stamp")
+    if re.search(r"\bset_(order_cost|slippage)\b", src):
+        print("脚本自己设了成本，命令行里不做账本核对")
+        return 0
+    with duckdb.connect(a.db, read_only=True) as con:
+        con.execute("SET memory_limit = '1GB'")
+        bad = check.check_ledger(con, [tuple(t[k] for k in keys) for t in d["trades"]], d["equity"], d["cash"])
+    print("账本核对：全部一致" if not bad else f"账本核对：{len(bad)} 处不一致，例如 {bad[0]}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_child() if sys.argv[1:] == ["--child"] else main())
