@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -975,6 +976,11 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"  # Windows 上开着它，两个程序能同时占住一个端口
+
+    def server_bind(self):
+        """原来的写法会去局域网里问这台电脑叫什么，Mac 会因此弹出「允许查找本地网络上的设备」。这里用不到名字。"""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def make_server(app: App, port: int = 0) -> ThreadingHTTPServer:

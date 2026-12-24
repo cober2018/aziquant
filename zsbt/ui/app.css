@@ -508,6 +508,10 @@ dialog[open] { animation: dlg-in 200ms var(--ease-out); }
   .data-grid { grid-template-columns: minmax(0, 1fr) 360px; }
   .res-top { grid-template-columns: minmax(0, 1fr) 372px; }
 }
+@media (max-width: 1180px) {
+  .data-grid, .res-top { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1000px) { .rules-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- 第 1 轮评审后补充 ---------- */
 .nw { white-space: nowrap; }

@@ -27,7 +27,13 @@ def main() -> None:
         srv = server.make_server(app)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     webview.settings["ALLOW_DOWNLOADS"] = True  # 「存成文件」
-    window = webview.create_window("知数回测", server.url_of(app, srv), width=1360, height=880, min_size=(1100, 700), text_select=True)
+    window = webview.create_window("知数回测", server.url_of(app, srv), width=1360, height=880, min_size=(900, 600), text_select=True)
+
+    def fit():  # 屏幕小，或者系统把字放大了：直接铺满，不让窗口伸到屏幕外面
+        window.events.loaded -= fit
+        if window.run_js("screen.availWidth < 1380 || screen.availHeight < 900") in (True, "true"):
+            window.maximize()
+    window.events.loaded += fit
     # Mac 上网页的设置由系统管；Windows 上放进数据文件夹，卸载时能一起删干净
     check = os.environ.get("ZSBT_SELFCHECK")  # 打包以后的自动检查，见 selfcheck.py
     auto = ()

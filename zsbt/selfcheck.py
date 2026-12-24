@@ -39,7 +39,7 @@ def run(window, out: Path) -> None:
     def shot(name: str) -> None:
         report["steps"].append({"name": name, "seconds": round(time.monotonic() - began, 1), "text": js("return document.querySelector('#main').innerText.slice(0, 600)")})
         (out / f"{name}.ready").touch()
-        end = time.monotonic() + 20
+        end = time.monotonic() + 90  # Windows 第一次截图很慢
         while not (out / f"{name}.done").exists() and time.monotonic() < end:
             time.sleep(0.1)
 
