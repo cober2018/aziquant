@@ -236,10 +236,12 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
     elif kind == "etf":
         fac = "coalesce(a.adj_factor, 1.0)" if _has(con, "adj_factor") else "1.0"
         join = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _has(con, "adj_factor") else ""
-        rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, vol FROM fund_daily f {join}
+        cols = {r[0] for r in con.execute("DESCRIBE fund_daily").fetchall()}
+        up, dn = (c if c in cols else "NULL" for c in ("up_limit", "down_limit"))  # 较早的数据包没有这两列
+        rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {up}, {dn}, vol FROM fund_daily f {join}
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
-        for d, o, h, l, c, f, vol in rows:
-            bars[d] = Bar(o, h, l, c, factor=f, suspended=not vol)
+        for d, o, h, l, c, f, up, dn, vol in rows:
+            bars[d] = Bar(o, h, l, c, factor=f, up_limit=up, down_limit=dn, suspended=not vol)
         spec = rules.ETF
     elif kind == "cb":
         rows = con.execute(f"""SELECT trade_date, open, high, low, close, pre_close, vol FROM cb_daily

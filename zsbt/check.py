@@ -66,6 +66,11 @@ def _kind(con, code):
     raise KeyError(code)
 
 
+def _has_limits(con):
+    """ETF 日线里有没有涨跌停价。较早的数据包没有这两列。"""
+    return {"up_limit", "down_limit"} <= {r[0] for r in con.execute("DESCRIBE fund_daily").fetchall()}
+
+
 def _bars_sql(con, code, kind, table):
     """一条 SQL 给出每天：开盘、收盘、复权（连续）收盘、涨跌停、能否成交、因子、换月累计价差。"""
     if kind == "stock":
@@ -77,7 +82,8 @@ def _bars_sql(con, code, kind, table):
     elif kind == "etf":
         j = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _table(con, "adj_factor") else ""
         f = "coalesce(a.adj_factor, 1.0)" if j else "1.0"
-        src = f"""SELECT trade_date d, open o, close c, {f} f, 0.0 g, NULL::DOUBLE up, NULL::DOUBLE dn,
+        up, dn = ("up_limit", "down_limit") if _has_limits(con) else ("NULL::DOUBLE", "NULL::DOUBLE")
+        src = f"""SELECT trade_date d, open o, close c, {f} f, 0.0 g, {up} up, {dn} dn,
                   coalesce(vol, 0) = 0 stop FROM fund_daily {j} WHERE ts_code = $code"""
     elif kind == "cb":
         src = f"""SELECT trade_date d, open o, close c, 1.0 f, 0.0 g,
@@ -381,11 +387,12 @@ def lookahead_probe(run, cuts=None, max_cuts: int = 40) -> list[str]:
     return bad
 
 
-def check_ledger(con, trades, equity, cash: float, costs: dict | None = None) -> list[str]:
+def check_ledger(con, trades, equity, cash: float, costs: dict | None = None, unsure: list[str] | None = None) -> list[str]:
     """核对写 Python 的账本。脚本怎么想的没法重算，但每一笔成交对不对、每天的钱对不对，可以用 SQL 重查。
 
     trades：(日期, 代码, 方向, 状态, 数量, 价格, 佣金, 印花税)，按发生顺序；equity：(日期, 资金)。
-    costs：{品种: (买佣金率, 卖佣金率, 最低佣金, 滑点比例, 固定滑点, 印花税率或 None)}。返回发现的不一致，空的就是全对。
+    costs：{品种: (买佣金率, 卖佣金率, 最低佣金, 滑点比例, 固定滑点, 印花税率或 None)}。返回发现的不一致，空的就是没发现错。
+    unsure：给一个空列表，里面会写上核不了的（ETF 当天没有涨跌停价），这些既不算对，也不算错。
     """
     costs = costs or {k: (r, r, m, s, 0.0, None) for k, (r, m, s) in DEFAULT.items() if k != "future"}
     codes = sorted({t[1] for t in trades})
@@ -426,11 +433,14 @@ def check_ledger(con, trades, equity, cash: float, costs: dict | None = None) ->
             rb, rs, mn, slip, slip_abs, fixed = costs[kind[code]]
             shut = b is None or (b[3] is not None and side == "buy" and b[0] >= b[3] - EPS) \
                 or (b[4] is not None and side == "sell" and b[0] <= b[4] + EPS)
+            blind = kind[code] == "etf" and b is not None and (b[3] if side == "buy" else b[4]) is None
+            if blind and unsure is not None:
+                unsure.append(f"{at} 没有涨跌停价，核不了")
             if status != "filled":
                 locked = side == "sell" and tplus and qty.get(code, 0) - fresh.get(code, 0) <= EPS
                 poor = side == "buy" and b is not None and b[0] * lot * (1 + slip) + slip_abs * lot + mn > money - EPS
                 small = side == "buy" and b is not None and n == 0
-                if not (shut or locked or poor or small):
+                if not (shut or locked or poor or small or blind):
                     bad.append(f"{at} 没成交，但查不出原因")
                 continue
             if shut:

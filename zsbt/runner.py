@@ -267,8 +267,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     with duckdb.connect(a.db, read_only=True) as con:
         con.execute("SET memory_limit = '1GB'")
-        bad = check.check_ledger(con, [tuple(t[k] for k in keys) for t in d["trades"]], d["equity"], d["cash"])
-    print("账本核对：全部一致" if not bad else f"账本核对：{len(bad)} 处不一致，例如 {bad[0]}")
+        unsure: list[str] = []
+        bad = check.check_ledger(con, [tuple(t[k] for k in keys) for t in d["trades"]], d["equity"], d["cash"], unsure=unsure)
+    print((f"账本核对：{len(bad)} 处不一致，例如 {bad[0]}" if bad else "账本核对：没有发现不一致" if unsure else "账本核对：全部一致")
+          + (f"；另有 {len(unsure)} 笔没有涨跌停价，核不了" if unsure else ""))
     return 1 if bad else 0
 
 

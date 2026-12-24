@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from zsbt import check, market, rules, strategies
+from zsbt import check, market, rules, script, strategies
 from zsbt.engine import Engine
 from zsbt.rules import Costs
 
@@ -79,6 +79,47 @@ def test_rejections_are_exercised(con):
             assert check.compare(res, check.verify(con, code, "ma_cross", {"code": code, **p},
                                                    costs=(0.00025, 5.0, 0.0))) == []
     assert {"开盘在涨停价，买不进", "开盘在跌停价，卖不出"} & notes
+
+
+def test_etf_limits_are_used_when_the_pack_has_them(con):
+    """数据包有 ETF 涨跌停价时，填空回测和独立核对都要用。"""
+    c = con.cursor()
+    c.execute("""CREATE OR REPLACE TEMP TABLE fund_daily AS SELECT *,
+        CASE WHEN day(trade_date) % 2 = 0 THEN open ELSE open * 1.1 END up_limit,
+        CASE WHEN day(trade_date) % 3 = 0 THEN open ELSE open * 0.9 END down_limit FROM fund_daily""")
+    for tpl, p in (("ma_cross", {"short": 2, "long": 5}), ("grid", {"step": 1})):
+        res = Engine(market.load(c, "DEMOETF"), strategies.make(tpl)({"code": "DEMOETF", **p})).run()
+        assert {"开盘在涨停价，买不进", "开盘在跌停价，卖不出"} <= {t.note for t in res.trades if t.status == "rejected"}
+        assert check.compare(res, check.verify(c, "DEMOETF", tpl, {"code": "DEMOETF", **p}, cash=1_000_000)) == []
+
+
+def test_etf_limit_down_at_open_is_checked(con):
+    """ETF 开盘跌停没卖出：有涨跌停价时核账认得出来；没有这两列时写核不了，不算对也不算错。"""
+    days = [r[0] for r in con.execute("SELECT trade_date FROM fund_daily WHERE ts_code = 'DEMOETF' AND trade_date >= '2021-02-01' ORDER BY 1 LIMIT 8").fetchall()]
+    buy, sell = days[1], days[4]
+    src = f"""def initialize(context):
+    run_daily(f, time='09:30')
+
+def f(context):
+    day = str(context.current_dt.date())
+    if day == '{buy}':
+        order_target_value('DEMOETF', 100000)
+    if day in ('{sell}', '{days[5]}'):
+        order_target('DEMOETF', 0)
+"""
+    c = con.cursor()
+    c.execute(f"""CREATE OR REPLACE TEMP TABLE fund_daily AS SELECT *, round(open * 1.1, 3) up_limit,
+        CASE WHEN trade_date = DATE '{sell}' THEN open ELSE round(open * 0.9, 3) END down_limit FROM fund_daily""")
+    res = script.Runner(c, src, days[0], days[-1], cash=200_000).run()
+    assert [(t.t, t.side, t.status) for t in res.trades] == [(buy, "buy", "filled"), (sell, "sell", "rejected"), (days[5], "sell", "filled")]
+    rows, unsure = [(t.t, t.code, t.side, t.status, t.qty, t.price, t.commission, t.stamp) for t in res.trades], []
+    assert check.check_ledger(c, rows, res.equity, res.cash0, unsure=unsure) == [] and unsure == []
+    forged = [r[:3] + ("filled",) + r[4:] if r[0] == sell else r for r in rows]
+    assert any("不该成交" in x for x in check.check_ledger(c, forged, res.equity, res.cash0))
+    c.execute("ALTER TABLE fund_daily DROP COLUMN up_limit")
+    c.execute("ALTER TABLE fund_daily DROP COLUMN down_limit")
+    assert check.check_ledger(c, rows, res.equity, res.cash0, unsure=unsure) == []
+    assert len(unsure) == 3 and all("没有涨跌停价，核不了" in x for x in unsure)
 
 
 class PeekMA(strategies.MACross):
