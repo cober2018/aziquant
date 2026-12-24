@@ -46,6 +46,8 @@
     records: [],
     picked: [],
     updating: {},
+    mode: 'fill', // 搭规则页：fill 填空，py 写 Python
+    py: null,
   };
 
   function defaultTables() {
@@ -194,7 +196,7 @@
     const n = S.tables.length;
     return {
       data: n ? n + ' 张表' : '还没有数据',
-      rules: n ? ZS.TEMPLATES[S.rule.template].name + ' · ' + S.rule.series : '先放数据',
+      rules: !n ? '先放数据' : S.mode !== 'py' ? ZS.TEMPLATES[S.rule.template].name + ' · ' + S.rule.series : S.py.run ? '正在跑，' + Math.floor(S.py.run.pct) + '%' : 'Python · ' + S.py.name,
       results: S.result ? '总收益 ' + pct(S.result.res.ret, true) : '还没跑过',
       records: S.records.length + ' 条',
     };
@@ -483,6 +485,7 @@
   }
   function renderRules() {
     if (!S.tables.length) { needData('搭规则'); return; }
+    if (S.mode === 'py') { renderPy(); return; }
     const R = S.rule, s = DATA.byName[R.series], T = ZS.TEMPLATES;
     head('搭规则', '挑一个模板，把空格里的数字改成想试的。回测：用过去的数据，看这条规则当时会怎样。', '');
     const card = (k) => '<button type="button" class="tpl" role="radio" aria-checked="' + (k === R.template) + '" tabindex="' + (k === R.template ? 0 : -1) + '" data-tpl="' + k + '"><span class="t-name">' + T[k].name + ic('check') + '</span><span class="t-blurb">' + T[k].blurb + '</span></button>';
@@ -498,7 +501,7 @@
     const slipField = fut
       ? '<label class="field">滑点<span class="unit-in"><input type="number" name="ticks" min="0" max="10" step="1" value="' + f.ticks + '" inputmode="numeric"> 跳</span><small>1 跳是最小的价格变动，这里是 ' + s.tick + ' 点，1 手 ' + nf.format(s.tick * s.mult) + ' 元。开仓、平仓都按差 ' + f.ticks + ' 跳算。</small></label>'
       : '<label class="field">滑点<span class="unit-in"><input type="number" name="slip" min="0" max="5" step="0.05" value="' + f.slip + '" inputmode="decimal"> %</span><small>真实成交价常比看到的价格差一点。买按高一点、卖按低一点算。</small></label>';
-    const content =
+    const content = modeTabs() +
       '<div class="rules-grid"><div class="col">' +
       '<section aria-labelledby="s1"><h2 class="sec-title" id="s1"><span class="n" aria-hidden="true">1</span>选一个模板</h2><div class="tpls" role="radiogroup" aria-labelledby="s1">' + tpls + '</div></section>' +
       '<section aria-labelledby="s2"><h2 class="sec-title" id="s2"><span class="n" aria-hidden="true">2</span>把空格填上<span class="faint xs" style="font-weight:400">鼠标放到空格上，或者用 Tab 键移过去，会出现说明</span></h2>' +
@@ -518,6 +521,7 @@
       '</div></div></div></div></section></div>' +
       '<aside class="rail" aria-label="开始回测"><div class="panel"><div class="panel-h"><h2 class="grow">准备好了就开始</h2></div><div class="panel-b summary"><dl id="sum"></dl></div>' +
       '<div class="panel-b go" style="border-top:1px solid var(--border)"><button class="btn primary lg" type="button" id="go" title="快捷键 ' + MOD + ' + 回车">开始回测</button><p class="xs faint" id="go-hint">' + GO_HINT + '</p></div></div>' +
+      '<div class="to-code"><button class="btn" type="button" id="to-py"' + (fut ? ' disabled' : '') + '>' + ic('code') + '变成 Python 代码</button><p class="xs faint">' + (fut ? '股指期货的 Python 写法，这一版还不支持。' : '把这条填空规则变成代码，跑出来的结果一样。可以接着改，从这里学起。') + '</p></div>' +
       '<p class="xs faint" style="padding:0 4px">回测只用过去的数据，算的是「当时如果这样做会怎样」。</p></aside></div>';
     $('#content').innerHTML = content;
     updateSummary(); validateRule(false);
@@ -609,6 +613,7 @@
         renderRules(); return;
       }
       if (b.dataset.goto) { const el = document.getElementById(b.dataset.goto); el.scrollIntoView({ block: 'center' }); el.querySelector('input').focus({ preventScroll: true }); return; }
+      if (b.id === 'to-py') { toPython(); return; }
       if (b.id === 'go') runBacktest(b);
     };
     // 模板卡片：方向键切换（单选组）
@@ -656,6 +661,190 @@
     head(NAMES[route()], '这一步要用到数据。', '');
     $('#content').innerHTML = '<div class="panel cmp-empty"><p style="font-size:16px;color:var(--text)">还没有数据，' + where + '这一步没法开始。</p><p style="margin:8px 0 16px">先去数据页放一份数据进来。第一次用，点「先看一个现成例子」就行。</p><a class="btn primary" href="#/data">去数据页</a></div>';
   }
+
+  // ---------- 2 搭规则：写 Python ----------
+  const PY = window.ZSPY;
+  const lowMem = params.get('state') === 'pymem'; // 内存不够的示意
+  function modeTabs() {
+    const t = (k, name, sub) => '<button type="button" role="tab" id="mode-' + k + '" data-mode="' + k + '" aria-selected="' + (S.mode === k) + '" aria-controls="mode-body" tabindex="' + (S.mode === k ? 0 : -1) + '"><b>' + name + '</b><span>' + sub + '</span></button>';
+    return '<div class="mode-tabs" role="tablist" aria-label="用哪种方式搭规则">' + t('fill', '填空', '不用写代码') + t('py', '写 Python', '会一点代码，想自己写规则') + '</div>';
+  }
+  function pyDoc(k) {
+    const x = PY.EXAMPLES[k], all = DATA.byName['示例股票 A'].dates;
+    const src = x.src || PY.fromRule('均线交叉', '示例股票 A', 'maCross', ZS.TEMPLATES.maCross.defaults).replace('由填空规则变成的代码，可以直接改', '一只股票，短均线穿过长均线时买卖');
+    return { ex: k, name: x.name, src, base: src, capital: x.capital, codes: x.codes, from: all[0], to: all[all.length - 1], issues: [], log: [], run: null, done: null, onlyBad: false, outside: false };
+  }
+  function toPython() {
+    if (!validateRule(true)) return;
+    const R = S.rule, old = S.py;
+    const src = PY.fromRule(ZS.TEMPLATES[R.template].name, R.series, R.template, R.params[R.template]);
+    stopPy();
+    S.py = Object.assign(pyDoc('ma'), { ex: null, name: ZS.TEMPLATES[R.template].name, src, base: src, capital: R.capital, from: R.from, to: R.to, rule: JSON.parse(JSON.stringify(R)) });
+    S.mode = 'py'; render(); $('#content').scrollTop = 0; $('#code').focus({ preventScroll: true });
+    toast('已经变成代码，结果和填空一样。', old && old.src !== old.base ? { label: '换回刚才的代码', run: () => { stopPy(); S.py = old; render(); } } : null);
+  }
+  function swapPy(next) {
+    const old = S.py; stopPy(); S.py = next; render(); $('#code').focus({ preventScroll: true });
+    if (old.src !== old.base) toast('已换成「' + esc(next.name) + '」。', { label: '换回刚才的代码', run: () => { stopPy(); S.py = old; render(); } });
+  }
+  function renderPy() {
+    const D = S.py;
+    head('搭规则', '用 Python 写规则。写法和常见的回测平台一样，常用函数的名字也一样。', '');
+    const exs = Object.keys(PY.EXAMPLES).map((k) => { const x = PY.EXAMPLES[k]; return '<button type="button" class="ex" data-ex="' + k + '" aria-pressed="' + (D.ex === k) + '"><b>' + x.name + '</b><span>' + x.blurb + '</span></button>'; }).join('');
+    $('#content').innerHTML = modeTabs() + '<div class="rules-grid py" id="mode-body" role="tabpanel" aria-labelledby="mode-py"><div class="col">' +
+      '<section class="exs" aria-labelledby="ex-h"><h2 id="ex-h">从例子开始</h2><div class="ex-row">' + exs + '</div></section>' +
+      '<section class="panel ed" aria-labelledby="ed-h"><div class="panel-h"><h2 class="grow" id="ed-h">' + esc(D.name) + ' <span class="hint" id="ed-state"></span></h2>' +
+      '<button class="btn sm ghost" type="button" id="py-funcs">' + ic('info') + '能用的函数</button><button class="btn sm" type="button" id="py-open">' + ic('file') + '打开文件</button><button class="btn sm" type="button" id="py-save">' + ic('save') + '存成文件</button></div>' +
+      '<div class="ed-scroll" id="ed-scroll"><div class="ed-body"><div class="gutter" id="gutter" aria-hidden="true"></div><div class="ed-code"><pre id="paint" aria-hidden="true"></pre>' +
+      '<textarea id="code" name="code" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Python 代码" aria-describedby="ed-tip"></textarea></div></div></div>' +
+      '<p class="ed-tip" id="ed-tip">Tab 键往右缩进。想用 Tab 键离开这里，先按 <kbd>Esc</kbd>。</p><div id="issues" aria-live="polite"></div></section>' +
+      '<section class="panel logs" aria-labelledby="log-h"><div class="panel-h"><h2 class="grow" id="log-h">日志</h2><label class="check small"><input type="checkbox" id="log-bad" name="log-bad"' + (D.onlyBad ? ' checked' : '') + '> 只看提醒和出错</label></div><div class="log-b" id="logs" tabindex="0" role="log" aria-label="运行日志"></div></section>' +
+      '</div><aside class="rail" aria-label="开始回测"><div class="panel"><div class="panel-h"><h2 class="grow">这次怎么跑</h2></div><div class="panel-b py-set">' +
+      '<div class="field"><label for="py-from">时间段</label><div class="two"><input type="date" id="py-from" name="py-from" aria-label="开始日期" value="' + D.from + '"><span class="faint">到</span><input type="date" name="py-to" aria-label="结束日期" value="' + D.to + '"></div><span id="py-date"></span>' + (lowMem && D.codes > 100 ? '<small class="mem">这台电脑现在只剩 0.9 GB 内存，跑全部时间要约 1.0 GB，所以先选了最近 3 年。关掉一些软件后，可以把日期改长。</small>' : '') + '</div>' +
+      '<label class="field">本金<span class="unit-in"><input type="number" name="py-cap" min="1000" step="1000" value="' + D.capital + '" inputmode="numeric"> 元</span></label>' +
+      '<dl id="py-sum"></dl></div><div class="panel-b go" style="border-top:1px solid var(--border)" id="py-go"></div></div><div id="py-params"></div></aside></div>';
+    $('#code').value = D.src;
+    paintPy(); drawIssues(); drawLogs(); drawGo(); bindPy();
+  }
+  function paintPy() {
+    const D = S.py, bad = new Set(D.issues.map((x) => x.n)), ls = D.src.split('\n');
+    $('#paint').innerHTML = ls.map((l, i) => '<div' + (bad.has(i + 1) ? ' class="bad"' : '') + '>' + (PY.paint(l) || ' ') + '</div>').join('');
+    $('#gutter').innerHTML = ls.map((l, i) => '<div' + (bad.has(i + 1) ? ' class="bad"' : '') + '>' + (i + 1) + '</div>').join('');
+    $('#ed-state').textContent = D.src === D.base ? '' : '改过';
+    D.codes = /get_all_securities/.test(D.src) ? 5000 : D.codes > 100 ? 4 : D.codes;
+    const cost = ls.findIndex((l) => /^\s*set_(order_cost|slippage)\(/.test(l)) + 1;
+    $('#py-sum').innerHTML = '<dt>数据</dt><dd>' + (D.codes > 100 ? 'A股日线，全部股票' : 'A股日线') + '</dd><dt>交易成本</dt><dd>' + (cost ? '用脚本第 ' + cost + ' 行写的' : '用软件默认的') + '</dd>' +
+      '<dt>内存</dt><dd class="num">' + '约要 ' + (D.codes > 100 ? (lowMem ? '0.7' : '1.0') : '0.1') + ' GB，还剩 ' + (lowMem ? '0.9' : '6.2') + ' GB' + '</dd>';
+    const ps = PY.paramsOf(D.src);
+    $('#py-params').innerHTML = '<div class="to-code"><h3 class="small">体检会改的数字</h3>' + (ps.length ? '<ul class="ps">' + ps.map((p) => '<li><code>' + p.k + ' = ' + p.v + '</code><span>' + esc(p.note) + '</span></li>').join('') + '</ul>' : '<p class="xs muted">没找到。想做「参数改一点点」这项体检，请在脚本开头写成 <code>DAYS = 20</code> 这样，名字用大写字母。</p>') + '</div>';
+  }
+  function drawIssues() {
+    const D = S.py;
+    $('#issues').innerHTML = !D.issues.length ? '' : '<div class="issues" role="alert"><h3>' + (D.issues[0].live ? '运行到一半出错了，已经停下' : '有 ' + D.issues.length + ' 处要先改，还没有开始跑') + '</h3><ul>' + D.issues.map((x) =>
+      '<li>' + ic('alert') + '<div><button type="button" class="btn link" data-line="' + x.n + '">第 ' + x.n + ' 行</button>' + (x.live ? '：' : '') + esc(x.msg) +
+      (x.time ? '<div class="fix"><button type="button" class="btn sm" data-930="' + x.n + '">改成 09:30 再跑</button><button type="button" class="btn sm" data-min="1">导入 1 分钟线</button><span class="xs">09:30 按开盘价成交，结果会和 ' + x.time + ' 不一样。</span></div>' : '') + '</div></li>').join('') + '</ul></div>';
+  }
+  function drawLogs() {
+    const D = S.py, box = $('#logs'); if (!box) return;
+    const ls = D.log.filter((x) => !D.onlyBad || x.k !== 'info');
+    const end = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+    box.innerHTML = ls.length ? ls.map((x) => '<div class="' + x.k + '"><span class="num">' + x.t + '</span><span>' + (x.k === 'warn' ? '提醒：' : x.k === 'error' ? '出错：' : '') + esc(x.m) + '</span></div>').join('') :
+      '<p class="faint small">' + (D.log.length ? '没有提醒，也没有出错。' : '还没有运行。脚本里的 log.info 和 print 会写在这里，没买到、没卖出的原因也会写在这里。') + '</p>';
+    if (end) box.scrollTop = box.scrollHeight;
+  }
+  function drawGo() {
+    const D = S.py, el = $('#py-go'); if (!el) return;
+    if (D.run) {
+      el.innerHTML = '<div class="prog"><div class="prog-t"><b class="num">' + Math.floor(D.run.pct) + '%</b><span class="num">' + D.run.day + '</span></div><progress max="100" value="' + D.run.pct + '" aria-label="回测进度"></progress></div>' +
+        '<button class="btn lg" type="button" id="py-stop">' + ic('stop') + '停止</button><p class="xs faint">可以先去看别的页面，这里会接着跑。</p>';
+    } else if (D.outside) {
+      el.innerHTML = '<div class="warnbox"><b>先看懂这段代码再运行</b><p>这是从文件打开的。代码能读写你电脑上的文件。不是自己写的，先从头看一遍。</p></div><button class="btn lg" type="button" id="py-trust">我看过了，可以运行</button>';
+    } else {
+      el.innerHTML = '<button class="btn primary lg" type="button" id="go">' + (D.stopped ? '从头再跑' : '开始回测') + '</button><p class="xs faint" aria-live="polite">' +
+        (D.done || (D.codes > 100 ? '大约 5 秒。' : '大约 1 秒。') + '先检查代码，再开始跑。也可以按 <kbd>' + MOD + '</kbd> + <kbd>回车</kbd>。') + '</p>';
+    }
+  }
+  function goLine(n) {
+    const c = $('#code'), ls = S.py.src.split('\n'), at = ls.slice(0, n - 1).join('\n').length + (n > 1 ? 1 : 0);
+    c.focus({ preventScroll: true }); c.setSelectionRange(at, at + ls[n - 1].length);
+    const box = $('#ed-scroll'); box.scrollTop = (n - 1) * 20 - box.clientHeight / 2; box.scrollLeft = 0;
+  }
+  function runPy() {
+    const D = S.py; if (D.run || D.outside) return;
+    D.issues = PY.check(D.src); D.done = null; D.stopped = false;
+    if (!(D.from < D.to)) { $('#py-date').innerHTML = '<span class="err" role="alert" style="margin:4px 0 0">开始日期要早于结束日期。</span>'; $('#py-from').focus(); return; }
+    D.log = []; paintPy(); drawIssues(); drawLogs(); drawGo();
+    if (D.issues.length) { goLine(D.issues[0].n); return; }
+    const days = DATA.byName['示例股票 A'].dates.filter((d) => d >= D.from && d <= D.to);
+    const nameErr = D.src.split('\n').findIndex((l) => /\/ base\b/.test(l)) + 1;
+    const step = Math.max(4, Math.round(days.length / (D.codes > 100 ? 40 : D.rule || D.ex === 'ma' ? 8 : 20)));
+    let i = 0, seen = '';
+    D.run = { pct: 0, day: days[0] };
+    drawGo(); $('#py-stop').focus({ preventScroll: true });
+    D.timer = setInterval(() => {
+      for (const to = Math.min(days.length, i + step); i < to; i++) {
+        const d = days[i], m = d.slice(0, 7);
+        if (nameErr && i > 21) {
+          D.issues = [{ n: nameErr, live: true, msg: 'base 这个名字没有定义过。' }]; D.log.push({ t: d + ' 09:30', k: 'error', m: '第 ' + nameErr + ' 行，base 这个名字没有定义过。' });
+          stopPy(); D.stopped = true; if (route() === 'rules' && S.mode === 'py') { paintPy(); drawIssues(); drawLogs(); drawGo(); goLine(nameErr); } else toast('脚本运行出错，已经停下。'); renderNav(); return;
+        }
+        if (m !== seen && D.codes > 1 && !nameErr) {
+          seen = m; const k = D.log.length;
+          if (k % 5 === 3) D.log.push({ t: d + ' 09:30', k: 'warn', m: '示例股票 ' + 'ABC'[k % 3] + ' 开盘涨停，没买到。' });
+          D.log.push({ t: d + ' 09:30', k: 'info', m: D.codes > 100 ? '换仓完成，手里有 ' + (20 - (k % 5 === 3 ? 1 : 0)) + ' 只' : '换仓完成，每只约 ' + nf.format(Math.round(D.capital / 4)) + ' 元' });
+        }
+      }
+      D.run.pct = i / days.length * 100; D.run.day = days[Math.min(i, days.length - 1)];
+      if (i >= days.length) finishPy(); else { drawGo(); const st = $('#py-stop'); if (st && document.activeElement === document.body) st.focus({ preventScroll: true }); }
+      drawLogs(); renderNav();
+    }, 120);
+  }
+  function stopPy() { const D = S.py; if (D && D.run) { clearInterval(D.timer); D.run = null; } }
+  function finishPy() {
+    const D = S.py; stopPy();
+    if (D.src === D.base && (D.rule || D.ex === 'ma')) { // 没改过的填空代码：和填空是同一个结果
+      const r = Object.assign(D.rule || defaultRule(), { capital: D.capital });
+      const s = DATA.byName[r.series]; r.from = snapDate(s, D.from, true); r.to = snapDate(s, D.to, false);
+      S.result = compute(r); S.sel = null; S.demo = false;
+      S.result.res.trades.forEach((t) => D.log.push({ t: s.dates[t.i] + ' 09:30', k: 'info', m: (t.side === 'buy' ? '买入 ' : '卖出 ') + r.series + ' ' + nf.format(t.q) + ' 股，成交价 ' + pxFmt(s, t.px) }));
+      if (route() === 'rules' && S.mode === 'py') location.hash = '#/results'; else toast('回测跑完了。', { label: '看结果', run: () => (location.hash = '#/results') });
+      return;
+    }
+    D.done = '跑完了。正式版会自动打开「看结果」；多只股票和改过的代码，设计稿先停在这里。';
+    if (route() === 'rules' && S.mode === 'py') drawGo(); else toast('回测跑完了。');
+  }
+  function bindPy() {
+    const D = S.py, c = $('#content'), code = $('#code');
+    c.onchange = (e) => {
+      const n = e.target.name;
+      if (n === 'log-bad') { D.onlyBad = e.target.checked; drawLogs(); }
+      if (n === 'py-from' || n === 'py-to') { D[n.slice(3)] = e.target.value; $('#py-date').innerHTML = ''; }
+    };
+    c.oninput = (e) => {
+      if (e.target === code) { D.src = code.value; D.issues = []; paintPy(); drawIssues(); }
+      if (e.target.name === 'py-cap') D.capital = +e.target.value || 0;
+    };
+    let leave = false;
+    code.onkeydown = (e) => {
+      if (e.key === 'Escape') { leave = true; return; }
+      if (e.key === 'Tab' && !leave && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        if (!e.shiftKey) { document.execCommand('insertText', false, '    '); return; }
+        const at = code.value.lastIndexOf('\n', code.selectionStart - 1) + 1, sp = /^ {1,4}/.exec(code.value.slice(at));
+        if (sp) { const p = code.selectionStart; code.setSelectionRange(at, at + sp[0].length); document.execCommand('delete'); const q = Math.max(at, p - sp[0].length); code.setSelectionRange(q, q); }
+        return;
+      }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.isComposing) {
+        const line = code.value.slice(code.value.lastIndexOf('\n', code.selectionStart - 1) + 1, code.selectionStart);
+        e.preventDefault(); document.execCommand('insertText', false, '\n' + /^ */.exec(line)[0] + (/:\s*(#.*)?$/.test(line) ? '    ' : ''));
+      }
+      if (e.key !== 'Shift') leave = false;
+    };
+    c.onclick = (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.ex) { swapPy(pyDoc(b.dataset.ex)); return; }
+      if (b.dataset.line) { goLine(+b.dataset.line); return; }
+      if (b.dataset['930']) { const ls = D.src.split('\n'), i = +b.dataset['930'] - 1; ls[i] = ls[i].replace(/(['"])\d{1,2}:\d{2}\1/, '$1' + '09:30' + '$1'); D.src = ls.join('\n'); code.value = D.src; if (D.outside) { D.issues = PY.check(D.src); paintPy(); drawIssues(); } else runPy(); return; }
+      if (b.dataset.min) { openMinutes(); return; }
+      if (b.id === 'go') runPy();
+      if (b.id === 'py-stop') { D.log.push({ t: D.run.day + ' 09:30', k: 'warn', m: '你点了停止，跑到这一天为止。' }); stopPy(); D.stopped = true; D.done = '已停止，没有生成结果。'; drawGo(); drawLogs(); renderNav(); $('#go').focus(); }
+      if (b.id === 'py-trust') { D.outside = false; drawGo(); $('#go').focus(); }
+      if (b.id === 'py-open') $('#py-in').click();
+      if (b.id === 'py-save') { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([D.src], { type: 'text/x-python' })); a.download = D.name.replace(/\.py$/, '') + '.py'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+      if (b.id === 'py-funcs') {
+        const names = (o) => Object.keys(o).map((k) => '<code>' + k + '</code> ' + o[k]).join('，');
+        $('#funcs-b').innerHTML = '<p class="small muted">函数名和常见的回测平台一样。股票代码写 600000.SH 或 600000.XSHG 都认。</p>' + PY.OK.map((g) => '<h3>' + g[0] + '</h3><dl class="fn">' + g[1].map((f) => '<dt><code>' + esc(f[0]) + '</code></dt><dd>' + f[1] + '</dd>').join('') + '</dl>').join('') +
+          '<h3>用不了的</h3><p class="small muted">没有这项数据：' + names(PY.NO) + '。</p><p class="small muted">这一版还不支持：' + names(PY.NOT_YET) + '。</p>';
+        $('#dlg-funcs').showModal();
+      }
+    };
+  }
+  $('#py-in').addEventListener('change', (e) => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    f.text().then((t) => { const d = Object.assign(pyDoc('equal'), { ex: null, name: f.name, src: t.replace(/\r\n?/g, '\n').replace(/\t/g, '    '), outside: true }); d.base = d.src; swapPy(d); });
+  });
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b && b.dataset.mode !== S.mode) { S.mode = b.dataset.mode; render(); $('#mode-' + S.mode).focus(); } });
+  document.addEventListener('keydown', (e) => { if (e.target.dataset && e.target.dataset.mode && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); $('#mode-' + (S.mode === 'py' ? 'fill' : 'py')).click(); } });
 
   // ---------- 图表 ----------
   function nice(lo, hi, n) {
@@ -1080,7 +1269,7 @@
         if (o.dataset.open) { S.result = r.result; S.sel = null; S.demo = false; location.hash = '#/results'; }
         else {
           const prev = S.rule;
-          S.rule = JSON.parse(JSON.stringify(r.result.rule)); location.hash = '#/rules';
+          S.rule = JSON.parse(JSON.stringify(r.result.rule)); S.mode = 'fill'; location.hash = '#/rules';
           toast('已把「' + esc(recName(r.result)) + '」的设置放进搭规则。', { label: '撤销', run: () => { S.rule = prev; render(); } });
         }
         return;
@@ -1098,11 +1287,18 @@
     const mod = e.metaKey || e.ctrlKey;
     if (!mod || e.altKey) return;
     if (/^[1-4]$/.test(e.key)) { e.preventDefault(); location.hash = '#/' + ROUTES[+e.key - 1]; return; }
-    if (e.key === 'Enter' && route() === 'rules') { const g = $('#go'); if (g && !g.disabled) { e.preventDefault(); runBacktest(g); } return; }
+    if (e.key === 'Enter' && route() === 'rules') { const g = $('#go'); if (g && !g.disabled) { e.preventDefault(); S.mode === 'py' ? runPy() : runBacktest(g); } return; }
     if ((e.key === 's' || e.key === 'S') && route() === 'results') { const sv = $('#save'); e.preventDefault(); if (sv) sv.click(); else if (S.result) toast('这次结果已经存过了，在「我的记录」里。'); }
   });
 
   // ---------- 启动 ----------
+  if (!firstRun) S.py = pyDoc('ma');
+  if (/^py/.test(params.get('state') || '')) {
+    S.mode = 'py';
+    if (params.get('state') === 'pyerr') S.py = Object.assign(pyDoc('equal'), { ex: null, name: '别人的脚本.py', src: PY.BAD, base: PY.BAD, outside: true });
+    if (lowMem) { S.py = pyDoc('pick'); S.py.from = snapDate(DATA.byName['示例股票 A'], '2022-12-31', true); }
+    history.replaceState(null, '', location.pathname + location.search + '#/rules');
+  }
   if (!firstRun) { S.result = compute(S.rule); seedRecords(); }
   if (minuteDemo) {
     const s = DATA.byName['示例股指期货（1 分钟）'];
