@@ -120,7 +120,213 @@ class Grid(Strategy):
                 ctx.sell(self.code, f"回升到第 {target} 格，卖一份", qty=pos * (self.held - target) / self.held)
 
 
-TEMPLATES = {"ma_cross": MACross, "grid": Grid, "buy_hold": BuyAndHold}
+class Donchian(Strategy):
+    """收盘价创近 [buy_days] 天新高时买入，跌破近 [sell_days] 天新低时卖出。"""
+
+    defaults = {"buy_days": 20, "sell_days": 10}
+    numeric = ("buy_days", "sell_days")
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        bd, sd = int(self.params["buy_days"]), int(self.params["sell_days"])
+        if bd <= 0 or sd <= 0:
+            return
+        px = ctx.closes(self.code, max(bd, sd) + 1)
+        if len(px) < max(bd, sd) + 1:
+            return
+        u, _ = ctx.unit
+        pos, p = ctx.position(self.code), px[-1]
+        if pos == 0 and _gap(p, max(px[-bd - 1:-1])) > 0:
+            ctx.buy(self.code, f"收盘价创近 {bd} {u}新高")
+        elif pos > 0 and _gap(p, min(px[-sd - 1:-1])) < 0:
+            ctx.sell(self.code, f"收盘价跌破近 {sd} {u}新低")
+
+
+class PriceMA(Strategy):
+    """收盘价高于 [days] 日均线时买入，低于时卖出。"""
+
+    defaults = {"days": 20}
+    numeric = ("days",)
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        n = int(self.params["days"])
+        if n <= 0:
+            return
+        px = ctx.closes(self.code, n)
+        if len(px) < n:
+            return
+        u, _ = ctx.unit
+        pos, ma = ctx.position(self.code), sum(px) / n
+        if pos == 0 and _gap(px[-1], ma) > 0:
+            ctx.buy(self.code, f"收盘价高于 {n} {u}均线")
+        elif pos > 0 and _gap(px[-1], ma) < 0:
+            ctx.sell(self.code, f"收盘价低于 {n} {u}均线")
+
+
+class RSI(Strategy):
+    """[days] 日强弱指标（RSI）低于 [low] 时买入，高于 [high] 时卖出。"""
+
+    defaults = {"days": 14, "low": 30, "high": 70}
+    numeric = ("days", "low", "high")
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        n, lo, hi = int(self.params["days"]), float(self.params["low"]), float(self.params["high"])
+        if n <= 0 or lo >= hi:
+            return
+        px = ctx.closes(self.code, n + 1)
+        if len(px) < n + 1:
+            return
+        diffs = [px[i] - px[i - 1] for i in range(1, n + 1)]
+        up = sum(d for d in diffs if d > 0) / n
+        dn = sum(-d for d in diffs if d < 0) / n
+        rsi = 50.0 if up + dn <= 1e-12 else 100.0 * up / (up + dn)
+        u, _ = ctx.unit
+        pos = ctx.position(self.code)
+        if pos == 0 and _gap(rsi, lo) < 0:
+            ctx.buy(self.code, f"{n} {u}强弱指标低于 {lo:g}")
+        elif pos > 0 and _gap(rsi, hi) > 0:
+            ctx.sell(self.code, f"{n} {u}强弱指标高于 {hi:g}")
+
+
+class Boll(Strategy):
+    """收盘价跌破 [days] 日均线减 [width] 倍波动（布林下轨）时买入，涨破上轨时卖出。"""
+
+    defaults = {"days": 20, "width": 2}
+    numeric = ("days", "width")
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        n, w = int(self.params["days"]), float(self.params["width"])
+        if n <= 1 or w <= 0:
+            return
+        px = ctx.closes(self.code, n)
+        if len(px) < n:
+            return
+        ma = sum(px) / n
+        sd = math.sqrt(sum((x - ma) ** 2 for x in px) / n)
+        if sd <= 1e-12:
+            return
+        u, _ = ctx.unit
+        pos, p = ctx.position(self.code), px[-1]
+        if pos == 0 and _gap(p, ma - w * sd) < 0:
+            ctx.buy(self.code, f"收盘价跌破 {n} {u}布林下轨")
+        elif pos > 0 and _gap(p, ma + w * sd) > 0:
+            ctx.sell(self.code, f"收盘价涨破 {n} {u}布林上轨")
+
+
+class Momentum(Strategy):
+    """最近 [days] 天涨超过 [up]% 时买入，跌超过 [down]% 时卖出。"""
+
+    defaults = {"days": 20, "up": 5, "down": 5}
+    numeric = ("days", "up", "down")
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        n, up, dn = int(self.params["days"]), float(self.params["up"]), float(self.params["down"])
+        if n <= 0 or up <= 0 or dn <= 0:
+            return
+        px = ctx.closes(self.code, n + 1)
+        if len(px) < n + 1 or px[0] <= 0:
+            return
+        ret = (px[-1] / px[0] - 1.0) * 100.0
+        u, _ = ctx.unit
+        pos = ctx.position(self.code)
+        if pos == 0 and _gap(ret, up) > 0:
+            ctx.buy(self.code, f"最近 {n} {u}涨超过 {up:g}%")
+        elif pos > 0 and _gap(ret, -dn) < 0:
+            ctx.sell(self.code, f"最近 {n} {u}跌超过 {dn:g}%")
+
+
+class Streak(Strategy):
+    """连续下跌 [down_days] 天后买入，连续上涨 [up_days] 天后卖出。"""
+
+    defaults = {"down_days": 3, "up_days": 3}
+    numeric = ("down_days", "up_days")
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        dd, ud = int(self.params["down_days"]), int(self.params["up_days"])
+        if dd <= 0 or ud <= 0:
+            return
+        px = ctx.closes(self.code, max(dd, ud) + 1)
+        if len(px) < max(dd, ud) + 1:
+            return
+        u, _ = ctx.unit
+        pos = ctx.position(self.code)
+        if pos == 0 and all(_gap(px[-k], px[-k - 1]) < 0 for k in range(1, dd + 1)):
+            ctx.buy(self.code, f"连续下跌 {dd} {u}")
+        elif pos > 0 and all(_gap(px[-k], px[-k - 1]) > 0 for k in range(1, ud + 1)):
+            ctx.sell(self.code, f"连续上涨 {ud} {u}")
+
+
+class DCA(Strategy):
+    """每隔 [every] 个交易日买一份，最多买 [times] 份，一直拿着。"""
+
+    defaults = {"every": 20, "times": 12}
+    numeric = ("every", "times")
+
+    def __init__(self, params: dict):
+        self.params = {**self.defaults, **params}
+        self.code = self.params["code"]
+        self.seen = 0
+        self.bought = 0
+        self.unit_value = 0.0
+
+    def on_start(self, ctx: Context) -> None:
+        self.unit_value = ctx.cash / int(self.params["times"])
+
+    def on_fill(self, trade: Trade) -> None:
+        if trade.side == "buy":
+            self.bought += 1
+
+    def on_bar(self, ctx: Context) -> None:
+        if not ctx.trading_now(self.code):
+            return
+        every, times = int(self.params["every"]), int(self.params["times"])
+        if every <= 0 or times <= 0:
+            return
+        if self.seen % every == 0 and self.bought < times:
+            ctx.buy(self.code, f"第 {self.bought + 1} 次定投", value=self.unit_value)
+        self.seen += 1
+
+
+TEMPLATES = {
+    "ma_cross": MACross, "grid": Grid, "buy_hold": BuyAndHold,
+    "donchian": Donchian, "price_ma": PriceMA, "rsi": RSI,
+    "boll": Boll, "momentum": Momentum, "streak": Streak, "dca": DCA,
+}
 
 
 def make(template: str):

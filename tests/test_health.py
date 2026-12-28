@@ -51,3 +51,12 @@ def test_no_evaluative_words(con):
 def test_buy_hold_is_not_compared_with_itself(con):
     h = health.check(market.load(con, "DEMOA"), "buy_hold", {"code": "DEMOA"})
     assert by_key(h)["hold"].status == health.NA
+
+
+def test_all_ten_templates_run_health_check(con):
+    from zsbt import strategies
+    assert len(strategies.TEMPLATES) == 10
+    m = market.load(con, "DEMOA")
+    for tpl in strategies.TEMPLATES:
+        h = health.check(m, tpl, {"code": "DEMOA"})
+        assert [i.key for i in h.items] == ["hold", "top3", "params", "split", "costs"]

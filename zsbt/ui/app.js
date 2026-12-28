@@ -47,10 +47,23 @@
 
   function ruleDetail(r) {
     const p = r.params; if (r.template === 'python') return '写 Python';
-    return { ma_cross: p.short + ' 日和 ' + p.long + ' 日' + (p.max_days ? '，最多拿 ' + p.max_days + ' 天' : ''),
-      grid: '每跌 ' + p.step + '% 买一份、每涨 ' + p.step + '% 卖一份，最多 ' + p.units + ' 份' }[r.template] || '没有可以改的数字';
+    return {
+      ma_cross: p.short + ' 日和 ' + p.long + ' 日' + (p.max_days ? '，最多拿 ' + p.max_days + ' 天' : ''),
+      grid: '每跌 ' + p.step + '% 买一份、每涨 ' + p.step + '% 卖一份，最多 ' + p.units + ' 份',
+      donchian: '创 ' + p.buy_days + ' 天新高买、破 ' + p.sell_days + ' 天新低卖',
+      price_ma: '高于 ' + p.days + ' 日均线买、低于卖',
+      rsi: p.days + ' 日强弱指标低于 ' + p.low + ' 买、高于 ' + p.high + ' 卖',
+      boll: p.days + ' 日均线 ± ' + p.width + ' 倍波动',
+      momentum: '近 ' + p.days + ' 天涨超 ' + p.up + '% 买、跌超 ' + p.down + '% 卖',
+      streak: '连跌 ' + p.down_days + ' 天买、连涨 ' + p.up_days + ' 天卖',
+      dca: '每 ' + p.every + ' 个交易日买一份，最多 ' + p.times + ' 份',
+    }[r.template] || '没有可以改的数字';
   }
-  const TPL = { ma_cross: '均线交叉', grid: '网格', buy_hold: '一直拿着' };
+  const TPL = {
+    ma_cross: '均线交叉', grid: '网格', buy_hold: '一直拿着',
+    donchian: '突破新高', price_ma: '站上均线', rsi: '超跌反弹',
+    boll: '布林带', momentum: '顺势追涨', streak: '连跌连涨', dca: '定期定投',
+  };
   const recTitle = (r) => (r.template === 'python' ? r.name : TPL[r.template] + ' · ' + r.name + (isFut(r) ? (short(r) ? ' 做空' : ' 做多') : ''));
 
   // ---------- 外框 ----------
@@ -438,7 +451,12 @@
   const LOT = { stock: 100, etf: 100, cb: 10 };
   const FEES = { stock: { rate: 2.5, min: 5, slip: 0.1 }, etf: { rate: 2.5, min: 5, slip: 0.1 }, cb: { rate: 1, min: 1, slip: 0.1 }, future: { rate: 0.23, min: 0, slip: 1 } };
   const GLOSS = { etf: 'ETF：像股票一样在交易所买卖的基金。', cb: '可转债：一种债券，以后可以换成公司的股票。', future: '主力连续合约：每段时间交易最多的那个合约，按时间接成一条连续的价格。' };
-  const BLURB = { ma_cross: '短的平均价穿过长的平均价时买卖', grid: '跌一截买一份，涨一截卖一份', buy_hold: '第一天买入，之后什么都不做' };
+  const BLURB = {
+    ma_cross: '短的平均价穿过长的平均价时买卖', grid: '跌一截买一份，涨一截卖一份', buy_hold: '第一天买入，之后什么都不做',
+    donchian: '创近几天新高买入，破新低卖出', price_ma: '价格站上均线买入，跌破卖出', rsi: '跌得偏多时买入，涨得偏多时卖出',
+    boll: '跌破正常波动下沿买，涨破上沿卖', momentum: '近几天涨得够多买，跌得够多卖', streak: '连跌几天后买，连涨几天后卖',
+    dca: '隔固定交易日买一份，分批进场',
+  };
   const hasOwn = () => S.app.tables.some((t) => t.runnable && t.id !== 'index_daily');
   const hasDaily = () => S.app.tables.some((t) => t.id === 'daily');
   const isF = (R) => R.c.kind === 'future';
@@ -448,7 +466,12 @@
   const clamp = (d, c) => (d < c.first ? c.first : d > c.last ? c.last : d);
   const back = (d, y) => (+d.slice(0, 4) - y) + (d.slice(4) === '-02-29' ? '-02-28' : d.slice(4)); // 往前几年
   function newRule(c, sample) {
-    return { template: 'ma_cross', params: { ma_cross: { short: 5, long: 20, max_days: 30 }, grid: { step: 3, units: 10 }, buy_hold: {} },
+    return { template: 'ma_cross', params: {
+      ma_cross: { short: 5, long: 20, max_days: 30 }, grid: { step: 3, units: 10 }, buy_hold: {},
+      donchian: { buy_days: 20, sell_days: 10 }, price_ma: { days: 20 }, rsi: { days: 14, low: 30, high: 70 },
+      boll: { days: 20, width: 2 }, momentum: { days: 20, up: 5, down: 5 }, streak: { down_days: 3, up_days: 3 },
+      dca: { every: 20, times: 12 },
+    },
       c, sample, side: 'long', start: c.first, end: c.last, cash: c.kind === 'future' ? 2000000 : 100000, fees: Object.assign({}, FEES[c.kind]) };
   }
   function ruleSpec(R) {
@@ -525,6 +548,21 @@
       grid: ['价格每跌', { k: 'step', unit: '%', tip: '一格有多宽。从开始那天的收盘价往下数，每低一格就多买一份。', min: 1, max: 50 }, '买一份，每涨回同样一格卖一份，最多',
         { k: 'units', tip: '本金平均分成这么多份。份数越多，每份越少。', min: 2, max: 50 }, '份。'],
       buy_hold: ['第一天开盘' + buy + '，之后一直拿着不动。'],
+      donchian: ['当收盘价创近', { k: 'buy_days', tip: '看过去多少个交易日的最高收盘价。天数越长，越难触发。', min: 2, max: 250 }, '天新高时' + buy + '，跌破近',
+        { k: 'sell_days', tip: '看过去多少个交易日的最低收盘价。跌破就全部' + sell + '。', min: 2, max: 250 }, '天新低时' + sell + '。'],
+      price_ma: ['当收盘价高于', { k: 'days', tip: '最近几天收盘价的平均。', min: 2, max: 250 }, '日均线时' + buy + '，低于时' + sell + '。'],
+      rsi: ['当', { k: 'days', tip: '用来算强弱指标（RSI）的天数，常见是 14 天。', min: 2, max: 250 }, '日强弱指标低于',
+        { k: 'low', tip: '0 到 100 之间，越低说明最近跌得越多，常见填 30。', min: 5, max: 49 }, '时' + buy + '，高于',
+        { k: 'high', tip: '0 到 100 之间，越高说明最近涨得越多，常见填 70。', min: 51, max: 95 }, '时' + sell + '。'],
+      boll: ['当收盘价跌破', { k: 'days', tip: '计算平均价和波动幅度的天数，常见是 20 天。', min: 2, max: 250 }, '日均线减',
+        { k: 'width', tip: '上下轨离均线几倍波动，常见填 2。', min: 1, max: 5 }, '倍波动时' + buy + '，涨破上轨时' + sell + '。'],
+      momentum: ['当最近', { k: 'days', tip: '看过去几个交易日的涨跌幅。', min: 2, max: 250 }, '天涨超过',
+        { k: 'up', unit: '%', tip: '涨幅超过这个百分比就' + buy + '。', min: 1, max: 100 }, '时' + buy + '，跌超过',
+        { k: 'down', unit: '%', tip: '跌幅超过这个百分比就' + sell + '。', min: 1, max: 100 }, '时' + sell + '。'],
+      streak: ['连续下跌', { k: 'down_days', tip: '连续几个交易日收盘价都比前一天低。', min: 1, max: 20 }, '天后' + buy + '，连续上涨',
+        { k: 'up_days', tip: '连续几个交易日收盘价都比前一天高。', min: 1, max: 20 }, '天后' + sell + '。'],
+      dca: ['每隔', { k: 'every', tip: '每隔多少个交易日买一份，约 20 天是一个月。', min: 1, max: 250 }, '个交易日买一份，最多买',
+        { k: 'times', tip: '本金平均分成这么多份。', min: 2, max: 100 }, '份，一直拿着。'],
     }[R.template];
   }
   function sentenceHtml(R) {
@@ -537,7 +575,14 @@
     const up = '从下面穿到上面', dn = '从上面穿到下面';
     return { ma_cross: '每天算两条平均价：最近 ' + p.short + ' 天的和最近 ' + p.long + ' 天的。' + p.short + ' 天那条' + (s ? dn : up) + '，就' + all + buy + '；' + (s ? up : dn) + '，就全部' + sell + '。' + (p.max_days ? buy + '后拿满 ' + p.max_days + ' 个交易日还没' + sell + '，也' + sell + '。' : '拿多少天不限。'),
       grid: '把本金分成 ' + p.units + ' 份，每份约 ' + nf.format(R.cash / p.units) + ' 元。从开始那天的收盘价往下数，每 ' + p.step + '% 是一格，低几格就拿几份，一天最多加一份，最多 ' + p.units + ' 份。涨回来一格，就卖掉一份；回到开始那天的价格，就全部卖出。',
-      buy_hold: '第一天开盘' + all + buy + '，之后什么都不做，一直拿到最后一天。常拿来当对照。' }[R.template] +
+      buy_hold: '第一天开盘' + all + buy + '，之后什么都不做，一直拿到最后一天。常拿来当对照。',
+      donchian: '每天拿今天的收盘价，和过去 ' + p.buy_days + ' 天的最高收盘价比：更高就' + all + buy + '；拿着的时候，跌破过去 ' + p.sell_days + ' 天的最低收盘价就全部' + sell + '。',
+      price_ma: '每天算最近 ' + p.days + ' 天的平均价。收盘价在平均价上面就' + all + buy + '，掉到下面来就全部' + sell + '。',
+      rsi: '按最近 ' + p.days + ' 天的涨跌算出强弱指标（0 到 100）。低于 ' + p.low + ' 说明最近跌得偏多，' + all + buy + '；高于 ' + p.high + ' 说明涨得偏多，全部' + sell + '。',
+      boll: '用最近 ' + p.days + ' 天的平均价加减 ' + p.width + ' 倍波动，画出上下两条线。收盘价跌破下面那条线就' + all + buy + '，涨破上面那条线就全部' + sell + '。',
+      momentum: '看最近 ' + p.days + ' 天的涨跌幅：涨超过 ' + p.up + '% 就' + all + buy + '，跌超过 ' + p.down + '% 就全部' + sell + '。',
+      streak: '收盘价连续 ' + p.down_days + ' 天每天都比前一天低，就' + all + buy + '；连续 ' + p.up_days + ' 天每天都比前一天高，就全部' + sell + '。',
+      dca: '把本金平均分成 ' + p.times + ' 份，每份约 ' + nf.format(R.cash / p.times) + ' 元。每隔 ' + p.every + ' 个交易日买一份，买满 ' + p.times + ' 份后一直拿着。' }[R.template] +
       (s ? '这里是做空：价格跌了赚钱，涨了亏钱。' : '') + (R.template === 'buy_hold' ? '' : '都是每天收盘后看一眼，第二天开盘成交。') +
       (F ? '按整手算，钱不够 1 手就不做。' : R.c.kind === 'stock' && /^68[89].*\.SH$/.test(R.c.code) ? '科创板一次至少买 200 股，超过后按 1 股加，钱不够就不买。' : R.c.kind === 'stock' && /\.BJ$/.test(R.c.code) ? '北交所一次至少买 100 股，超过后按 1 股加，钱不够就不买。' : '按一手 ' + LOT[R.c.kind] + ' ' + qtyWord(R.c) + '取整，钱不够一手就不买。');
   }
@@ -549,6 +594,7 @@
     let msg = '', key = '';
     blanks(R).forEach((x) => { if (x.k && !msg && !(Number.isInteger(p[x.k]) && p[x.k] >= x.min && p[x.k] <= x.max)) { key = x.k; msg = '这个空格要填 ' + x.min + ' 到 ' + x.max + ' 之间的整数。'; } });
     if (!msg && R.template === 'ma_cross' && p.short >= p.long) { key = 'short'; msg = '短均线的天数要比长均线小。'; }
+    if (!msg && R.template === 'rsi' && p.low >= p.high) { key = 'low'; msg = '买入的强弱指标要比卖出的小。'; }
     blanks(R).forEach((x) => x.k && mark('#b-' + x.k, x.k === key));
     $('#rule-err').innerHTML = msg ? errBox(msg, 'margin:0 var(--s-5) var(--s-3)') : '';
     const date = !R.start || !R.end ? '两个日期都要填。' : R.start >= R.end ? '开始日期要早于结束日期。' : R.start > R.c.last || R.end < R.c.first ? '这段时间没有数据。数据从 ' + R.c.first + ' 到 ' + R.c.last + '。' : '';

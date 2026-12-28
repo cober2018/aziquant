@@ -14,6 +14,13 @@ CASES = [
     ("DEMOETF", "ma_cross", {}), ("DEMOETF", "grid", {"step": 1}),
     ("DEMOCB", "ma_cross", {"short": 10, "long": 40}), ("DEMOCB", "grid", {"step": 1}),
     ("DEMOF", "ma_cross", {}), ("DEMOF", "ma_cross", {"direction": "short", "max_days": 30}), ("DEMOF", "buy_hold", {}),
+    ("DEMOA", "donchian", {}), ("DEMOF", "donchian", {"buy_days": 15, "sell_days": 8}),
+    ("DEMOA", "price_ma", {}), ("DEMOETF", "price_ma", {"days": 15}),
+    ("DEMOA", "rsi", {}), ("DEMOB", "rsi", {"days": 10, "low": 35, "high": 65}),
+    ("DEMOA", "boll", {}), ("DEMOCB", "boll", {"days": 15, "width": 2}),
+    ("DEMOA", "momentum", {}), ("DEMOB", "momentum", {"days": 10, "up": 3, "down": 3}),
+    ("DEMOA", "streak", {}), ("DEMOB", "streak", {"down_days": 2, "up_days": 2}),
+    ("DEMOA", "dca", {}), ("DEMOB", "dca", {"every": 15, "times": 8}),
 ]
 
 
@@ -155,6 +162,8 @@ def test_lookahead_probe_passes_honest_strategies(con):
     for code in ("DEMOA", "DEMOF"):
         for tpl in ("ma_cross", "grid"):
             assert check.lookahead_probe(_runner(con, code, strategies.make(tpl))) == []
+    for tpl in ("donchian", "price_ma", "rsi", "boll", "momentum", "streak", "dca"):
+        assert check.lookahead_probe(_runner(con, "DEMOA", strategies.make(tpl)), CUTS[:3]) == []
     assert check.lookahead_probe(_runner(con, "DEMOA", strategies.make("ma_cross")), CUTS) == []
 
 

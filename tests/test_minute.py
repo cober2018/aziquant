@@ -24,6 +24,8 @@ def mcon(tmp_path_factory, packs, mpacks):
 
 CASES = [("DEMOA", "ma_cross", {}), ("DEMOB", "ma_cross", {"short": 10, "long": 60, "max_days": 90}),
          ("DEMOB", "grid", {"step": 1, "units": 5}), ("DEMOA", "buy_hold", {}),
+         ("DEMOA", "donchian", {"buy_days": 30, "sell_days": 15}), ("DEMOA", "price_ma", {"days": 30}),
+         ("DEMOA", "rsi", {"days": 14, "low": 30, "high": 70}), ("DEMOA", "dca", {"every": 240, "times": 5}),
          ("DEMOF", "ma_cross", {}), ("DEMOF", "ma_cross", {"direction": "short", "long": 60}), ("DEMOF", "buy_hold", {})]
 
 

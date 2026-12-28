@@ -71,12 +71,18 @@ def fails(con, src, **kw):
 @pytest.mark.parametrize("tpl,params", [
     ("ma_cross", {"short": 5, "long": 20, "max_days": 30}), ("ma_cross", {"short": 3, "long": 10}),
     ("ma_cross", {"short": 2, "long": 60, "max_days": 1}), ("grid", {"step": 3, "units": 10}),
-    ("grid", {"step": 1.5, "units": 4}), ("buy_hold", {})])
+    ("grid", {"step": 1.5, "units": 4}), ("buy_hold", {}),
+    ("donchian", {"buy_days": 20, "sell_days": 10}), ("price_ma", {"days": 20}),
+    ("rsi", {"days": 14, "low": 30, "high": 70}), ("boll", {"days": 20, "width": 2}),
+    ("momentum", {"days": 20, "up": 5, "down": 5}), ("streak", {"down_days": 3, "up_days": 3}),
+    ("dca", {"every": 20, "times": 12})])
 @pytest.mark.parametrize("start", [A, date(2022, 3, 15)])
 def test_code_gives_same_trades_as_blanks(con, code, tpl, params, start):
     params = {"code": code, **params}
+    src = to_code(tpl, params)
+    assert lint.check(src) == []
     old = Engine(load(con, code), make(tpl)(params), cash=100_000, start=start, end=B).run()
-    _, new = go(con, to_code(tpl, params), start=start, cash=100_000)
+    _, new = go(con, src, start=start, cash=100_000)
     pick = lambda r: [(t.t, t.side, t.status, round(t.qty, 6), round(t.price, 6), t.commission, t.stamp)
                       for t in r.trades if t.status in ("filled", "rejected")]
     assert pick(new) == pick(old)

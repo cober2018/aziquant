@@ -65,7 +65,12 @@ DEMO_NAMES = {"DEMOA": "示例股票 A", "DEMOB": "示例股票 B", "DEMOETF": "
               "DEMOF": "示例股指期货", "DEMOIDX": "示例指数"}
 NAME_COLS = (("stock_basic", "name"), ("fund_basic", "name"), ("cb_daily", "bond_short_name"), ("index_basic", "name"))
 
-PARAM_RANGE = {"short": (1, 250), "long": (2, 250), "max_days": (0, 999), "step": (1, 50), "units": (2, 50)}
+PARAM_RANGE = {
+    "short": (1, 250), "long": (2, 250), "max_days": (0, 999), "step": (1, 50), "units": (2, 50),
+    "buy_days": (2, 250), "sell_days": (2, 250), "days": (2, 250), "low": (5, 49), "high": (51, 95),
+    "width": (1, 5), "up": (1, 100), "down": (1, 100), "down_days": (1, 20), "up_days": (1, 20),
+    "every": (1, 250), "times": (2, 100),
+}
 SPEC_KEYS = {"template", "params", "code", "sample", "cash", "start", "end", "lots", "costs"}
 REJECTED = {"开盘在涨停价，买不进": "limitup", "开盘在跌停价，卖不出": "limitdown", "停牌，当天作废": "suspend"}
 
@@ -119,6 +124,8 @@ def parse_spec(spec: dict) -> dict:
             params[k] = _num(v, "规则里的空格", *PARAM_RANGE[k], whole=True)
     if template == "ma_cross" and params["short"] >= params["long"]:
         raise Fail(400, "短均线的天数要比长均线小")
+    if template == "rsi" and params["low"] >= params["high"]:
+        raise Fail(400, "买入的强弱指标要比卖出的小")
     start, end = _day(spec.get("start"), "开始日期"), _day(spec.get("end"), "结束日期")
     if start and end and start >= end:
         raise Fail(400, "开始日期要早于结束日期")
@@ -169,13 +176,14 @@ def run_spec(m: market.Market, s: dict) -> dict:
         last = b or m.last_bar(code, t)
         bars.append([b.open, b.high, b.low, b.close, 0] if b else [last.close] * 4 + [1])
     lines = []
-    if s["template"] == "ma_cross":  # 均线按复权价算，再换回当天的价格，才能和 K 线画在一起
-        for n in (params["short"], params["long"]):
-            vals = []
-            for t in times:
-                px, b = Context(eng, t).closes(code, n), m.last_bar(code, t)
-                vals.append((sum(px) / n - b.offset) / b.factor if len(px) == n else None)
-            lines.append({"label": f"{n} 日均线", "vals": vals})
+    ma_ns = ((params["short"], params["long"]) if s["template"] == "ma_cross"
+             else (params["days"],) if s["template"] in ("price_ma", "boll") else ())
+    for n in ma_ns:  # 均线按复权价算，再换回当天的价格，才能和 K 线画在一起
+        vals = []
+        for t in times:
+            px, b = Context(eng, t).closes(code, n), m.last_bar(code, t)
+            vals.append((sum(px) / n - b.offset) / b.factor if len(px) == n else None)
+        lines.append({"label": f"{n} 日均线", "vals": vals})
 
     trades, slip = [], 0.0
     for t in res.trades:

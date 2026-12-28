@@ -158,24 +158,90 @@ def _series(con, code, template, params, period="1d", start=None, end=None):
         src = _bars_sql(con, code, kind, table)
         cal = ("SELECT trade_date d FROM trade_calendar" if _table(con, "trade_calendar")
                else "SELECT DISTINCT d FROM b")
-    s = int(params.get("short", 5)) if template == "ma_cross" else 1
-    l = int(params.get("long", 20)) if template == "ma_cross" else 1
-    w = max(s, l)
+    if template == "ma_cross":
+        s, l = int(params.get("short", 5)), int(params.get("long", 20))
+        w = max(s, l)
+        sig_cte = f"""
+        ind AS (SELECT d, adj, row_number() OVER w rn,
+                  avg(adj) OVER (ORDER BY d ROWS BETWEEN {s - 1} PRECEDING AND CURRENT ROW) ms,
+                  avg(adj) OVER (ORDER BY d ROWS BETWEEN {l - 1} PRECEDING AND CURRENT ROW) ml
+                FROM live WINDOW w AS (ORDER BY d)),
+        gaps AS (SELECT d, adj, rn,
+                   CASE WHEN abs(ms - ml) <= 1e-9 * greatest(abs(ms), abs(ml), 1.0) THEN 0.0 ELSE ms - ml END g FROM ind),
+        sig AS (SELECT d, adj,
+                  CASE WHEN rn >= {w + 1} AND lag(g) OVER (ORDER BY d) <= 0 AND g > 0 THEN 1
+                       WHEN rn >= {w + 1} AND lag(g) OVER (ORDER BY d) >= 0 AND g < 0 THEN -1 ELSE 0 END xsig FROM gaps)"""
+    elif template == "donchian":
+        bd, sd = int(params.get("buy_days", 20)), int(params.get("sell_days", 10))
+        w = max(bd, sd)
+        sig_cte = f"""
+        ind AS (SELECT d, adj, row_number() OVER (ORDER BY d) rn,
+                  max(adj) OVER (ORDER BY d ROWS BETWEEN {bd} PRECEDING AND 1 PRECEDING) hi,
+                  min(adj) OVER (ORDER BY d ROWS BETWEEN {sd} PRECEDING AND 1 PRECEDING) lo
+                FROM live),
+        sig AS (SELECT d, adj,
+                  CASE WHEN rn >= {w + 1} AND adj - hi > 1e-9 * greatest(abs(adj), abs(hi), 1.0) THEN 1
+                       WHEN rn >= {w + 1} AND lo - adj > 1e-9 * greatest(abs(adj), abs(lo), 1.0) THEN -1 ELSE 0 END xsig FROM ind)"""
+    elif template == "price_ma":
+        n = int(params.get("days", 20))
+        sig_cte = f"""
+        ind AS (SELECT d, adj, row_number() OVER (ORDER BY d) rn,
+                  avg(adj) OVER (ORDER BY d ROWS BETWEEN {n - 1} PRECEDING AND CURRENT ROW) ma FROM live),
+        sig AS (SELECT d, adj,
+                  CASE WHEN rn >= {n} AND adj - ma > 1e-9 * greatest(abs(adj), abs(ma), 1.0) THEN 1
+                       WHEN rn >= {n} AND ma - adj > 1e-9 * greatest(abs(adj), abs(ma), 1.0) THEN -1 ELSE 0 END xsig FROM ind)"""
+    elif template == "rsi":
+        n, lo, hi = int(params.get("days", 14)), float(params.get("low", 30)), float(params.get("high", 70))
+        sig_cte = f"""
+        chg AS (SELECT d, adj, row_number() OVER (ORDER BY d) rn, adj - lag(adj) OVER (ORDER BY d) diff FROM live),
+        ind AS (SELECT d, adj, rn,
+                  avg(CASE WHEN diff > 0 THEN diff ELSE 0.0 END) OVER (ORDER BY d ROWS BETWEEN {n - 1} PRECEDING AND CURRENT ROW) up,
+                  avg(CASE WHEN diff < 0 THEN -diff ELSE 0.0 END) OVER (ORDER BY d ROWS BETWEEN {n - 1} PRECEDING AND CURRENT ROW) dn FROM chg),
+        val AS (SELECT d, adj, rn, CASE WHEN up + dn <= 1e-12 THEN 50.0 ELSE 100.0 * up / (up + dn) END r FROM ind),
+        sig AS (SELECT d, adj,
+                  CASE WHEN {lo} < {hi} AND rn >= {n + 1} AND {lo} - r > 1e-9 * greatest(abs(r), abs({lo}), 1.0) THEN 1
+                       WHEN {lo} < {hi} AND rn >= {n + 1} AND r - {hi} > 1e-9 * greatest(abs(r), abs({hi}), 1.0) THEN -1 ELSE 0 END xsig FROM val)"""
+    elif template == "boll":
+        n, k = int(params.get("days", 20)), float(params.get("width", 2))
+        sig_cte = f"""
+        ind AS (SELECT d, adj, row_number() OVER (ORDER BY d) rn,
+                  avg(adj) OVER (ORDER BY d ROWS BETWEEN {n - 1} PRECEDING AND CURRENT ROW) ma,
+                  stddev_pop(adj) OVER (ORDER BY d ROWS BETWEEN {n - 1} PRECEDING AND CURRENT ROW) sd FROM live),
+        sig AS (SELECT d, adj,
+                  CASE WHEN rn >= {n} AND sd > 1e-12 AND (ma - {k} * sd) - adj > 1e-9 * greatest(abs(adj), abs(ma - {k} * sd), 1.0) THEN 1
+                       WHEN rn >= {n} AND sd > 1e-12 AND adj - (ma + {k} * sd) > 1e-9 * greatest(abs(adj), abs(ma + {k} * sd), 1.0) THEN -1 ELSE 0 END xsig FROM ind)"""
+    elif template == "momentum":
+        n, u, dn = int(params.get("days", 20)), float(params.get("up", 5)), float(params.get("down", 5))
+        sig_cte = f"""
+        ind AS (SELECT d, adj, row_number() OVER (ORDER BY d) rn, lag(adj, {n}) OVER (ORDER BY d) prev FROM live),
+        val AS (SELECT d, adj, rn, prev, CASE WHEN prev > 0 THEN (adj / prev - 1.0) * 100.0 END ret FROM ind),
+        sig AS (SELECT d, adj,
+                  CASE WHEN rn >= {n + 1} AND prev > 0 AND ret - {u} > 1e-9 * greatest(abs(ret), abs({u}), 1.0) THEN 1
+                       WHEN rn >= {n + 1} AND prev > 0 AND (-{dn}) - ret > 1e-9 * greatest(abs(ret), abs({dn}), 1.0) THEN -1 ELSE 0 END xsig FROM val)"""
+    elif template == "streak":
+        dd, ud = int(params.get("down_days", 3)), int(params.get("up_days", 3))
+        w = max(dd, ud)
+        sig_cte = f"""
+        chg AS (SELECT d, adj, row_number() OVER (ORDER BY d) rn, lag(adj) OVER (ORDER BY d) prev FROM live),
+        dir AS (SELECT d, adj, rn,
+                  CASE WHEN prev IS NULL OR abs(adj - prev) <= 1e-9 * greatest(abs(adj), abs(prev), 1.0) THEN 0
+                       WHEN adj > prev THEN 1 ELSE -1 END sgn FROM chg),
+        ind AS (SELECT d, adj, rn,
+                  sum(CASE WHEN sgn = -1 THEN 1 ELSE 0 END) OVER (ORDER BY d ROWS BETWEEN {dd - 1} PRECEDING AND CURRENT ROW) dc,
+                  sum(CASE WHEN sgn = 1 THEN 1 ELSE 0 END) OVER (ORDER BY d ROWS BETWEEN {ud - 1} PRECEDING AND CURRENT ROW) uc FROM dir),
+        sig AS (SELECT d, adj,
+                  CASE WHEN rn >= {w + 1} AND dc = {dd} THEN 1
+                       WHEN rn >= {w + 1} AND uc = {ud} THEN -1 ELSE 0 END xsig FROM ind)"""
+    else:
+        sig_cte = "sig AS (SELECT d, adj, 0 xsig FROM live)"
     sql = f"""
     WITH b AS ({src}),
     span AS (SELECT min(d) lo, max(d) hi FROM b),
     cal AS (SELECT c.d FROM ({cal}) c, span WHERE c.d BETWEEN span.lo AND span.hi),
     live AS (SELECT d, c * f + g adj FROM b WHERE NOT stop),
-    ind AS (SELECT d, adj, row_number() OVER w rn,
-              avg(adj) OVER (ORDER BY d ROWS BETWEEN {s - 1} PRECEDING AND CURRENT ROW) ms,
-              avg(adj) OVER (ORDER BY d ROWS BETWEEN {l - 1} PRECEDING AND CURRENT ROW) ml
-            FROM live WINDOW w AS (ORDER BY d)),
-    gaps AS (SELECT d, adj, rn,
-               CASE WHEN abs(ms - ml) <= 1e-9 * greatest(abs(ms), abs(ml), 1.0) THEN 0.0 ELSE ms - ml END g FROM ind),
-    sig AS (SELECT d, adj, rn, g, lag(g) OVER (ORDER BY d) pg FROM gaps)
+    {sig_cte}
     SELECT cal.d, b.o, b.c, b.f, b.g, b.up, b.dn, coalesce(b.stop, TRUE) stop, b.sym, sig.adj,
-           CASE WHEN sig.rn >= {w + 1} AND sig.pg <= 0 AND sig.g > 0 THEN 1
-                WHEN sig.rn >= {w + 1} AND sig.pg >= 0 AND sig.g < 0 THEN -1 ELSE 0 END xsig, coalesce(b.nt, FALSE)
+           coalesce(sig.xsig, 0) xsig, coalesce(b.nt, FALSE)
     FROM cal LEFT JOIN b USING (d) LEFT JOIN sig USING (d)
     WHERE ($lo::DATE IS NULL OR cal.d::DATE >= $lo::DATE) AND ($hi::DATE IS NULL OR cal.d::DATE <= $hi::DATE)
     ORDER BY cal.d"""
@@ -215,8 +281,9 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
     direction = params.get("direction", "long")
     cap = int(params.get("max_days", 0)) if template == "ma_cross" else 0
     step, units = float(params.get("step", 3)) / 100, int(params.get("units", 10))
-    unit_value = cash / units if template == "grid" else 0.0
-    base, held, after_sell = None, 0, 0
+    every, times = int(params.get("every", 20)), int(params.get("times", 12))
+    unit_value = cash / units if template == "grid" else (cash / times if template == "dca" else 0.0)
+    base, held, after_sell, seen = None, 0, 0, 0
     if template == "buy_hold":
         pending.append(("buy", None, None))
 
@@ -309,7 +376,7 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
                 bought = (day, (bought[1] if bought[0] == day else 0.0) + n)
             fac, off = f, g
             fills.append((d, side, n, px))
-            if template == "grid":
+            if template in ("grid", "dca"):
                 held += 1
         # 收盘后出信号
         if live and template == "ma_cross":
@@ -324,6 +391,15 @@ def verify(con, code: str, template: str, params: dict, cash: float | None = Non
                     pending.append(("buy", None, None))
                 elif qty > 0 and (cross == -1 or expired):
                     pending.append(("sell", None, None))
+        elif live and template in ("donchian", "price_ma", "rsi", "boll", "momentum", "streak"):
+            if qty == 0 and cross == 1:
+                pending.append(("buy", None, None))
+            elif qty > 0 and cross == -1:
+                pending.append(("sell", None, None))
+        elif live and template == "dca":
+            if every > 0 and times > 0 and seen % every == 0 and held < times:
+                pending.append(("buy", unit_value, None))
+            seen += 1
         elif live and template == "grid":
             if base is None:
                 base = adj
