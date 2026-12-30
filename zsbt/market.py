@@ -227,7 +227,7 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
     bars: dict[date, Bar] = {}
     if kind == "stock":
         has_adj = "adj_factor" in [r[0] for r in con.execute("DESCRIBE daily").fetchall()]
-        fac = "adj_factor" if has_adj else "1.0"
+        fac = "adj_factor" if has_adj else "1.0::DOUBLE"
         rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {_limits(con, "daily")}, vol
             FROM daily WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         full_stop = set()
@@ -236,16 +236,16 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
                 "SELECT trade_date FROM suspend WHERE ts_code = ? AND suspend_type = 'S' AND suspend_timing IS NULL",
                 [code]).fetchall()}
         for d, o, h, l, c, f, up, dn, vol in rows:
-            bars[d] = Bar(o, h, l, c, factor=f or 1.0, up_limit=up, down_limit=dn,
+            bars[d] = Bar(o, h, l, c, factor=float(f) if f is not None else 1.0, up_limit=up, down_limit=dn,
                           suspended=(d in full_stop) or not vol)
         spec = rules.stock(code)
     elif kind == "etf":
-        fac = "coalesce(a.adj_factor, 1.0)" if _has(con, "adj_factor") else "1.0"
+        fac = "coalesce(a.adj_factor, 1.0::DOUBLE)" if _has(con, "adj_factor") else "1.0::DOUBLE"
         join = "LEFT JOIN adj_factor a USING (ts_code, trade_date)" if _has(con, "adj_factor") else ""
         rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {_limits(con, "fund_daily")}, vol FROM fund_daily f {join}
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         for d, o, h, l, c, f, up, dn, vol in rows:
-            bars[d] = Bar(o, h, l, c, factor=f, up_limit=up, down_limit=dn, suspended=not vol)
+            bars[d] = Bar(o, h, l, c, factor=float(f) if f is not None else 1.0, up_limit=up, down_limit=dn, suspended=not vol)
         spec = rules.ETF
     elif kind == "cb":
         rows = con.execute(f"""SELECT trade_date, open, high, low, close, pre_close, vol FROM cb_daily

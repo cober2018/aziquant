@@ -158,9 +158,14 @@
 
   // ---------- 1 数据 ----------
   function renderData() {
-    const T = mainTables(), has = S.app.tables.length > 0;
-    head('数据', has ? '这里的表只存在这台电脑上，回测时会用到。' : '第一次用，先看一个例子，再放自己的数据。', hasOwn() ? '<a class="btn primary" href="#/rules">数据好了，去搭规则 ' + ic('arrow') + '</a>' : '', has && T.every((t) => t.sample));
-    $('#content').innerHTML = '<div class="data-grid"><div class="col">' + dropBox(has) + (S.report ? reportPanel(S.report) : '') + (has ? tablesPanel(T) : '') + '</div><div class="col">' + keyPanel() + '</div></div>';
+    const T = mainTables(), has = S.app.tables.length > 0, svc = !!S.app.service;
+    head('数据', has ? '所有行情表均存在本机 DuckDB，策略与数据永不上传。' : '100% 免费开源 · 30 秒开箱即用，或直接导入本地 Parquet / CSV / 数据包。', hasOwn() ? '<a class="btn primary" href="#/rules">数据就绪，去搭规则 ' + ic('arrow') + '</a>' : '', has && T.every((t) => t.sample));
+    if (svc) {
+      $('#content').innerHTML = '<div class="data-grid"><div class="col">' + dropBox(has) + (S.report ? reportPanel(S.report) : '') + (has ? tablesPanel(T) : '') + '</div><div class="col">' + keyPanel() + '</div></div>';
+    } else {
+      $('#content').innerHTML = '<div class="data-grid solo"><div class="col">' + dropBox(has) + (S.report ? reportPanel(S.report) : '') + (has ? tablesPanel(T) : '') +
+        '<details class="service-fold"><summary>' + ic('chev') + '<span>关于数据格式与自动增量同步（可选）</span></summary><div><p class="small muted">支持直接拖入任意标准 OHLCV <code>.parquet</code> / <code>.csv</code> 文件（自动识别日期、代码与开高低收量），同时原生兼容知数星耀（<code>dk.dreamotech.cn</code>）标准历史数据包（<code>.zip</code>）。无需 Key 即可纯离线使用全部回测功能。</p></div></details></div></div>';
+    }
     bindData();
     if (S.app.key_tail && !S.grants && !S.grantErr) loadGrants();
   }
@@ -168,16 +173,21 @@
     if (S.busy) {
       return '<div class="drop' + (small ? '' : ' big') + '" id="drop" role="status"><div class="ico" aria-hidden="true">' + ic('refresh', 'spin') + '</div><div class="txt"><strong>' + esc(S.busy.title) + '…</strong><p>' + esc(S.busy.text) + '</p></div></div>';
     }
-    const demo = '<button class="btn' + (small ? ' ghost' : ' primary lg') + '" type="button" data-act="demo">先看一个现成例子</button>';
-    const pick = '<button class="btn' + (small ? '' : ' lg') + '" type="button" data-act="pick">' + ic('file') + '选择文件…</button>';
+    const demo = '<button class="btn' + (small ? ' ghost' : ' primary lg') + '" type="button" data-act="demo">' + (small ? '' : ic('bolt')) + (small ? '用示例数据跑一次' : '用示例数据立刻跑一次回测') + '</button>';
+    const pick = '<button class="btn' + (small ? '' : ' lg') + '" type="button" data-act="pick">' + ic('upload') + (small ? '导入数据…' : '导入本地 Parquet / CSV / ZIP…') + '</button>';
     if (small) {
       return '<div class="drop" id="drop"><div class="ico" aria-hidden="true">' + ic('upload') + '</div>' +
-        '<div class="txt"><strong>把数据包拖到这里</strong><p>我们的数据包（.zip）会自动认出是哪类数据。分钟数据包会先让你选年份和代码。自己的 CSV、Excel 还不支持。</p></div><div class="acts">' + pick + demo + '</div></div>';
+        '<div class="txt"><strong>拖入本地数据文件（.zip / .parquet / .csv）</strong><p>原生识别标准 OHLCV Parquet/CSV 与知数标准数据包（.zip），分钟数据包可按年份和代码按需导入。</p></div><div class="acts">' + pick + demo + '</div></div>';
     }
-    return '<div class="drop big" id="drop"><div class="ico" aria-hidden="true">' + ic('upload') + '</div>' +
-      '<div class="txt"><strong>先看一个例子，再换成你的数据</strong><p>点一下，软件用自带的示例数据跑完一条规则，直接给你看结果。</p><p>已经有数据了？把我们的数据包（.zip）拖到这里。自己的 CSV、Excel 还不支持。</p></div>' +
-      '<div class="acts">' + demo + pick + '</div>' +
-      '<p class="flow" aria-label="接下来的步骤"><b>1 看例子</b>' + ic('chev') + '<span>2 换成你的数据</span>' + ic('chev') + '<span>3 搭自己的规则</span></p></div>';
+    return '<div class="hero-card" id="drop"><div class="hero-top"><h2 class="hero-title">30 秒开箱即用，看清策略真实收益与摩擦损耗</h2>' +
+      '<p class="hero-sub">无需配环境、无需先找数据。点一下立刻用内置示例数据跑完一次完整回测，2 秒直出净值曲线、回撤分布、空仓率与交易摩擦成本拆解；或直接把你的 Parquet / CSV / ZIP 拖进来。</p></div>' +
+      '<div class="hero-acts">' + demo + pick + '<a class="btn lg ghost" href="#/rules">' + ic('rule') + '直接去搭规则</a></div>' +
+      '<div class="hero-pillars">' +
+      '<div class="pillar"><span class="p-ico" aria-hidden="true">' + ic('lock') + '</span><div><b>纯本地零上传</b><span>DuckDB 引擎在你的电脑上极速计算，策略与数据完全私有</span></div></div>' +
+      '<div class="pillar"><span class="p-ico" aria-hidden="true">' + ic('check') + '</span><div><b>A 股 & ETF 真实核账</b><span>完整还原 T+1、涨跌停排队、印花税、佣金与滑点摩擦</span></div></div>' +
+      '<div class="pillar"><span class="p-ico" aria-hidden="true">' + ic('code') + '</span><div><b>100% 免费开源</b><span>Apache-2.0 许可，零付费墙，支持 10 套模板与 Python 策略</span></div></div>' +
+      '</div>' +
+      '<p class="eco-note">' + ic('data') + '<span>原生支持标准 OHLCV <code>.parquet</code> / <code>.csv</code> 及知数星耀（<code>dk.dreamotech.cn</code>）标准历史时间序列包</span></p></div>';
   }
   function reportPanel(R) {
     const close = '<button class="btn sm ghost" type="button" data-act="report-x" aria-label="收起导入结果">' + ic('x') + '</button>';
@@ -525,12 +535,12 @@
       '<div class="field"><span id="date-l">时间段</span><div class="date-row" role="group" aria-labelledby="date-l">' + ['start', 'end'].map((n, i) => '<input type="date" name="' + n + '" aria-label="' + (i ? '结束' : '开始') + '日期" value="' + R[n] + '" min="' + R.c.first + '" max="' + R.c.last + '" autocomplete="off">').join('<span class="faint">到</span>') + '</div>' +
       '<div class="chips"><button type="button" class="btn sm" data-range="0">全部</button><button type="button" class="btn sm" data-range="3">最近 3 年</button><button type="button" class="btn sm" data-range="1">最近 1 年</button></div><div id="date-err"></div></div>' +
       '<label class="field">本金<span class="unit-in"><input type="number" name="cash" min="1000" step="1000" value="' + R.cash + '" inputmode="numeric" autocomplete="off"> 元</span><small>开始时手里有多少钱。钱不够最少要买的数量，就不会成交，跑完会写明差多少。</small></label>' + side + futBox +
-      '<div class="wide" id="fees"><h3 class="small" style="margin-bottom:6px">交易成本 <span class="faint xs" style="font-weight:400">每次买卖都要付。默认值是常见水平，可以改成自己账户的。</span></h3><div class="fees">' +
+      '<div class="wide" id="fees"><details class="adv-fees" id="fees-fold"><summary>' + ic('chev', 'chev') + ic('sliders') + '<span>高级设置：交易成本与滑点</span><span class="fee-chip" id="fee-chip">万分之 ' + f.rate + ' · 最低 ' + f.min + ' 元 · 滑点 ' + f.slip + (fut ? ' 跳' : '%') + '</span></summary><div class="adv-body"><div class="fees">' +
       num('佣金率', 'rate', f.rate, 0, 30, 'any', '万分之 ', '', '交给券商的钱，按成交金额算。万分之 1 就是 1 万元收 1 元。') +
       num('最低佣金', 'min', f.min, 0, 50, 'any', '', ' 元', '一次买卖再小，佣金也至少收这么多。') +
       (k === 'stock' ? '<div class="field">印花税<span class="unit-in" style="min-height:32px;color:var(--text)">卖出时收 0.05%</span><small>按国家规定收，这里不能改。2023-08-28 以前是 0.1%。</small></div>' : '') +
       (fut ? num('滑点', 'slip', f.slip, 0, 10, 1, '', ' 跳', '1 跳是最小的价格变动。开仓、平仓都按差这么多算。') : num('滑点', 'slip', f.slip, 0, 5, 'any', '', ' %', '真实成交价常比看到的价格差一点。买按高一点、卖按低一点算。')) +
-      '</div><div id="fee-err"></div></div></div></div></section></div>' +
+      '</div><div id="fee-err"></div></div></details></div></div></div></section></div>' +
       '<aside class="rail" aria-label="开始回测"><div class="panel"><div class="panel-h"><h2 class="grow">准备好了就开始</h2></div><div class="panel-b summary"><dl id="sum"></dl></div>' +
       '<div class="panel-b go" style="border-top:1px solid var(--border)"><button class="btn primary lg" type="button" id="go" title="快捷键 ' + MOD + ' + 回车">开始回测</button><p class="xs faint" id="go-hint" aria-live="polite">' + GO_HINT + '</p></div></div>' +
       '<div class="to-code"><button class="btn" type="button" id="to-py"' + (fut ? ' disabled' : '') + '>' + ic('code') + '变成 Python 代码</button><p class="xs faint">' + (fut ? '股指期货的 Python 写法，这一版还不支持。' : '把这条填空规则变成代码。可以接着改，从这里学起。') + '</p></div>' +
@@ -605,6 +615,8 @@
     const fee = Object.keys(top).find((k) => !(f[k] >= 0 && f[k] <= top[k]));
     Object.keys(top).forEach((k) => mark('input[name="' + k + '"]', k === fee));
     $('#fee-err').innerHTML = fee ? errBox(names[fee] + '要填 0 到 ' + top[fee] + ' 之间的数。', 'margin:6px 0 0') : '';
+    if (fee && $('#fees-fold')) $('#fees-fold').open = true;
+    if ($('#fee-chip')) $('#fee-chip').textContent = fee ? '有误，请展开检查' : '万分之 ' + f.rate + ' · 最低 ' + f.min + ' 元 · 滑点 ' + f.slip + (F ? ' 跳' : '%');
     const yrs = (new Date(R.end) - new Date(R.start)) / 31557600000;
     $('#sum').innerHTML = '<dt>模板</dt><dd>' + TPL[R.template] + '</dd><dt>标的</dt><dd>' + esc(R.c.name) + (F ? '，' + (isShort(R) ? '做空' : '做多') : '') + '</dd><dt>时间段</dt><dd class="num">' + R.start + '<br>到 ' + R.end + '</dd><dt>长度</dt><dd class="num">' + (yrs > 0 ? '约 ' + yrs.toFixed(1) + ' 年' : '—') + '</dd>' +
       '<dt>本金</dt><dd class="num">' + (R.cash > 0 ? nf.format(R.cash) + ' 元' : '—') + '</dd><dt>交易成本</dt><dd><button type="button" class="btn link" data-goto="fees">' + (fee ? '—' : '万分之 ' + f.rate + '，最低 ' + f.min + ' 元，滑点 ' + f.slip + (F ? ' 跳' : '%')) + '</button></dd>';
@@ -629,7 +641,7 @@
       if (d.side) { R.side = d.side; again('[data-side="' + d.side + '"]'); }
       if (d.sample && !!+d.sample !== R.sample) { await loadRule(!!+d.sample); const el = $('[data-sample="' + d.sample + '"]'); el && el.focus(); }
       if (d.range) { R.end = R.c.last; R.start = +d.range ? clamp(back(R.end, +d.range), R.c) : R.c.first; again('[data-range="' + d.range + '"]'); }
-      if (d.goto) { $('#fees').scrollIntoView({ block: 'center' }); $('#fees input').focus({ preventScroll: true }); }
+      if (d.goto) { if ($('#fees-fold')) $('#fees-fold').open = true; $('#fees').scrollIntoView({ block: 'center' }); $('#fees input').focus({ preventScroll: true }); }
       if (b.id === 'to-py') toPython(b);
       if (b.id === 'go') runFill(b);
     };
@@ -1103,8 +1115,200 @@
   });
   const words = (r) => (isFut(r) ? (short(r) ? { buy: '平空', sell: '开空' } : { buy: '开多', sell: '平多' }) : { buy: '买入', sell: '卖出' });
   const feeWord = (X) => (X.stamp ? '佣金和印花税' : '佣金');
-  const fig = (l, v, sub) => '<div class="fig"><div class="f-l">' + l + '</div><div class="f-v">' + v + '</div><div class="f-s">' + sub + '</div></div>';
+  const fig = (l, v, sub, cls) => '<div class="fig"><div class="f-l">' + l + '</div><div class="f-v' + (cls ? ' ' + cls : '') + '">' + v + '</div><div class="f-s">' + sub + '</div></div>';
+  const signCls = (x) => (x > 0.0005 ? 'pos' : x < -0.0005 ? 'neg' : '');
   const nw = (t) => '<span class="nw">' + t + '</span>';
+
+  function drawdownSeries(equity) {
+    let peak = equity[0] || 1;
+    return equity.map((v) => { if (v > peak) peak = v; return peak > 0 ? v / peak - 1 : 0; });
+  }
+
+  function ddChart(id, dates, equity) {
+    const dd = drawdownSeries(equity), W = 720, H = 112, L = 52, Rt = 92, T = 8, B = 22, n = dates.length;
+    const minDD = Math.min(-0.02, ...dd), sc = nice(minDD, 0, 2);
+    const x = (i) => L + (n === 1 ? 0 : i / (n - 1)) * (W - L - Rt);
+    const y = (v) => T + (0 - v) / (0 - sc.a || 1) * (H - T - B);
+    let g = '';
+    sc.ticks.filter((t) => t <= 0).forEach((t) => {
+      g += '<line class="grid-l" x1="' + L + '" x2="' + (W - Rt) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '"/><text x="' + (L - 6) + '" y="' + (y(t) + 4).toFixed(1) + '" text-anchor="end">' + Math.round(t * 100) + '%</text>';
+    });
+    const dLine = dd.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join('');
+    const dArea = dLine + 'L' + x(n - 1).toFixed(1) + ' ' + y(0).toFixed(1) + 'L' + x(0).toFixed(1) + ' ' + y(0).toFixed(1) + 'Z';
+    g += '<path class="area-dd" d="' + dArea + '"/><path class="line-dd" d="' + dLine + '"/>';
+    g += '<text x="' + (W - Rt + 8) + '" y="' + (y(dd[n - 1]) + 4).toFixed(1) + '" class="lbl-2">当前 ' + pct(dd[n - 1]) + '</text>';
+    g += '<line class="hair" id="' + id + '-hair" x1="0" x2="0" y1="' + T + '" y2="' + (H - B) + '" visibility="hidden"/>';
+    return { svg: '<svg class="chart" id="' + id + '" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="回撤曲线" tabindex="0">' + g + '</svg>', x, y, L, Rt, W, H, n, dd };
+  }
+
+  function tradeStats(X) {
+    const D = X.dates, n = D.length || 1;
+    const yrs = Math.max(1 / 252, (new Date(D[n - 1]) - new Date(D[0])) / 31557600000);
+    let emptyDays = 0;
+    if (isMulti(X)) {
+      for (let i = 0; i < n; i++) if (posAt(X, i)[1].length === 0) emptyDays++;
+    } else {
+      const byDay = new Map();
+      X.trades.forEach((t) => {
+        if (t.status !== 'filled' && t.status !== 'delisted') return;
+        const arr = byDay.get(t.i) || []; arr.push(t); byDay.set(t.i, arr);
+      });
+      let qty = 0;
+      for (let i = 0; i < n; i++) {
+        (byDay.get(i) || []).forEach((t) => {
+          if (t.status === 'delisted') qty = 0;
+          else qty += (t.side === 'buy' ? 1 : -1) * t.qty;
+        });
+        if (Math.abs(qty) < 1e-6) emptyDays++;
+      }
+    }
+    const emptyRate = emptyDays / n;
+    const freq = X.sum.trades / yrs;
+    const friction = X.sum.fees + X.sum.slip;
+    const frictionPct = X.rule.cash > 0 ? friction / X.rule.cash : 0;
+    const calmar = X.sum.dd > 0.001 ? (X.sum.annual / X.sum.dd).toFixed(2) : '—';
+    return { yrs, emptyRate, freq, friction, frictionPct, calmar };
+  }
+
+  function openShareCard(X) {
+    const r = X.rule, s = X.sum, st = tradeStats(X), D = X.dates, dd = drawdownSeries(X.equity);
+    const W = 1200, H = 780, dpr = 2;
+    const cv = document.createElement('canvas');
+    cv.width = W * dpr; cv.height = H * dpr;
+    const ctx = cv.getContext('2d');
+    ctx.scale(dpr, dpr);
+    const font = '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    const rrect = (x, y, w, h, rad) => {
+      ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.arcTo(x + w, y, x + w, y + h, rad);
+      ctx.arcTo(x + w, y + h, x, y + h, rad); ctx.arcTo(x, y + h, x, y, rad); ctx.arcTo(x, y, x + w, y, rad); ctx.closePath();
+    };
+    // Background canvas
+    ctx.fillStyle = '#F1F5F9'; ctx.fillRect(0, 0, W, H);
+    // Main card
+    rrect(28, 28, W - 56, H - 56, 20); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+    ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1.5; ctx.stroke();
+
+    // Header
+    rrect(64, 62, 34, 34, 8); ctx.fillStyle = '#2563EB'; ctx.fill();
+    ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(73, 84); ctx.lineTo(79, 77); ctx.lineTo(84, 81); ctx.lineTo(91, 72); ctx.stroke();
+    ctx.fillStyle = '#0F172A'; ctx.font = '700 22px ' + font;
+    ctx.fillText(isMulti(X) ? r.name : (TPL[r.template] + ' · ' + r.name), 110, 86);
+
+    // Health badge
+    const hTxt = X.health ? '回测体检通过 ' + X.health.passed + ' / ' + X.health.n + ' 项' : '本地回测成绩单';
+    ctx.font = '600 13px ' + font;
+    const hw = ctx.measureText(hTxt).width + 26;
+    rrect(W - 64 - hw, 64, hw, 30, 15); ctx.fillStyle = '#EFF6FF'; ctx.fill();
+    ctx.fillStyle = '#1D4ED8'; ctx.fillText(hTxt, W - 64 - hw + 13, 84);
+
+    // Subtitle
+    ctx.fillStyle = '#64748B'; ctx.font = '400 14px ' + font;
+    const subLine = (isMulti(X) ? 'Python 策略' : ruleDetail(r)) + '   |   ' + r.start + ' 至 ' + r.end + '   |   本金 ' + nf.format(r.cash) + ' 元' + (r.sample ? '   |   示例数据' : '');
+    ctx.fillText(subLine, 64, 122);
+
+    // 6 KPI Cards
+    const kpis = [
+      { l: '总收益', v: pct(s.ret, true), sub: '期末 ' + nf.format(Math.round(s.final)) + ' 元', col: s.ret >= 0 ? '#DC2626' : '#059669' },
+      { l: '年化收益', v: pct(s.annual, true), sub: '收益回撤比 ' + st.calmar, col: s.annual >= 0 ? '#DC2626' : '#059669' },
+      { l: '最大回撤', v: pct(s.dd), sub: s.dd ? ym(D[s.dd_from]) + ' ~ ' + ym(D[s.dd_to]) : '无回撤', col: '#0F172A' },
+      { l: '出手频次 / 空仓率', v: st.freq.toFixed(1) + ' 次/年', sub: '空仓率 ' + (st.emptyRate * 100).toFixed(0) + '% · 共 ' + s.trades + ' 次', col: '#0F172A' },
+      { l: '双边摩擦损耗', v: nf.format(Math.round(st.friction)) + ' 元', sub: '占本金 ' + (st.frictionPct * 100).toFixed(2) + '%（费+滑点）', col: '#0F172A' },
+      { l: isMulti(X) ? (X.bench ? X.bench.name : '比较基准') : '一直拿着不动', v: isMulti(X) ? (X.bench ? pct(X.bench.ret, true) : '—') : pct(X.hold.ret, true), sub: '同期买入持有对照', col: '#475569' },
+    ];
+    const gx = 64, gy = 146, gap = 14, cw = (W - 128 - gap * 2) / 3, ch = 84;
+    kpis.forEach((k, idx) => {
+      const col = idx % 3, row = Math.floor(idx / 3), x0 = gx + col * (cw + gap), y0 = gy + row * (ch + gap);
+      rrect(x0, y0, cw, ch, 12); ctx.fillStyle = '#F8FAFC'; ctx.fill();
+      ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = '#64748B'; ctx.font = '500 12.5px ' + font; ctx.fillText(k.l, x0 + 16, y0 + 25);
+      ctx.fillStyle = k.col; ctx.font = '700 24px ' + font; ctx.fillText(k.v, x0 + 16, y0 + 55);
+      ctx.fillStyle = '#64748B'; ctx.font = '400 12px ' + font; ctx.fillText(k.sub, x0 + 16, y0 + 73);
+    });
+
+    // Equity + Drawdown Dual Chart Box
+    const bx = 64, by = 344, bw = W - 128, bh = 336;
+    rrect(bx, by, bw, bh, 14); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+    ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1; ctx.stroke();
+
+    // Chart header & legend
+    ctx.fillStyle = '#0F172A'; ctx.font = '600 14px ' + font; ctx.fillText('资金净值与回撤轨迹', bx + 20, by + 28);
+    ctx.fillStyle = '#2563EB'; ctx.fillRect(bx + bw - 210, by + 21, 16, 3);
+    ctx.fillStyle = '#475569'; ctx.font = '500 12px ' + font; ctx.fillText('本策略', bx + bw - 188, by + 27);
+    const refVals = isMulti(X) ? (X.bench && X.bench.vals) : X.hold.equity;
+    if (refVals) {
+      ctx.strokeStyle = '#94A3B8'; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(bx + bw - 126, by + 22); ctx.lineTo(bx + bw - 110, by + 22); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillText(isMulti(X) ? X.bench.name : '一直拿着', bx + bw - 104, by + 27);
+    }
+
+    // Draw Equity panel
+    const px0 = bx + 68, pw = bw - 92, py0 = by + 44, ph = 178, n = D.length;
+    const allV = X.equity.concat(refVals || []).filter((v) => v != null);
+    let lo = Math.min(...allV), hi = Math.max(...allV);
+    if (lo === hi) { lo *= 0.9; hi *= 1.1; }
+    const ex = (i) => px0 + (n <= 1 ? 0 : i / (n - 1)) * pw;
+    const ey = (v) => py0 + (hi - v) / (hi - lo) * ph;
+    ctx.strokeStyle = '#F1F5F9'; ctx.lineWidth = 1;
+    for (let k = 0; k <= 3; k++) {
+      const v = lo + (hi - lo) * k / 3, yy = ey(v);
+      ctx.beginPath(); ctx.moveTo(px0, yy); ctx.lineTo(px0 + pw, yy); ctx.stroke();
+      ctx.fillStyle = '#94A3B8'; ctx.font = '400 11px ' + font; ctx.textAlign = 'right';
+      ctx.fillText(wan(v), px0 - 10, yy + 4);
+    }
+    ctx.textAlign = 'left';
+    if (refVals) {
+      ctx.strokeStyle = '#94A3B8'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      refVals.forEach((v, i) => { if (v != null) { if (i === 0) ctx.moveTo(ex(i), ey(v)); else ctx.lineTo(ex(i), ey(v)); } });
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+    // Strategy area + line
+    ctx.beginPath();
+    X.equity.forEach((v, i) => { if (i === 0) ctx.moveTo(ex(i), ey(v)); else ctx.lineTo(ex(i), ey(v)); });
+    ctx.strokeStyle = '#2563EB'; ctx.lineWidth = 2.4; ctx.stroke();
+    ctx.lineTo(ex(n - 1), py0 + ph); ctx.lineTo(ex(0), py0 + ph); ctx.closePath();
+    const grad = ctx.createLinearGradient(0, py0, 0, py0 + ph);
+    grad.addColorStop(0, 'rgba(37,99,235,0.16)'); grad.addColorStop(1, 'rgba(37,99,235,0.0)');
+    ctx.fillStyle = grad; ctx.fill();
+
+    // Draw Drawdown panel below
+    const dy0 = by + 236, dh = 68, minDD = Math.min(-0.02, ...dd);
+    const dy = (v) => dy0 + (0 - v) / (0 - minDD) * dh;
+    ctx.strokeStyle = '#E2E8F0'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px0, dy0); ctx.lineTo(px0 + pw, dy0); ctx.stroke();
+    ctx.fillStyle = '#94A3B8'; ctx.font = '400 11px ' + font; ctx.textAlign = 'right';
+    ctx.fillText('0%', px0 - 10, dy0 + 4); ctx.fillText(Math.round(minDD * 100) + '%', px0 - 10, dy0 + dh + 4);
+    ctx.textAlign = 'left';
+    ctx.beginPath();
+    dd.forEach((v, i) => { if (i === 0) ctx.moveTo(ex(i), dy(v)); else ctx.lineTo(ex(i), dy(v)); });
+    ctx.strokeStyle = '#059669'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.lineTo(ex(n - 1), dy0); ctx.lineTo(ex(0), dy0); ctx.closePath();
+    ctx.fillStyle = 'rgba(5,150,105,0.14)'; ctx.fill();
+
+    // Date ticks
+    ctx.fillStyle = '#64748B'; ctx.font = '400 11.5px ' + font;
+    ctx.fillText(D[0], px0, by + bh - 10);
+    ctx.textAlign = 'center'; ctx.fillText(D[Math.floor(n / 2)], px0 + pw / 2, by + bh - 10);
+    ctx.textAlign = 'right'; ctx.fillText(D[n - 1], px0 + pw, by + bh - 10);
+    ctx.textAlign = 'left';
+
+    // Footer watermark
+    ctx.fillStyle = '#0F172A'; ctx.font = '600 13px ' + font;
+    ctx.fillText('Powered by AziQuant · Open Source (Apache-2.0)', 64, H - 54);
+    ctx.fillStyle = '#64748B'; ctx.font = '400 12.5px ' + font; ctx.textAlign = 'right';
+    ctx.fillText('纯本地计算 · 仅供学习研究，不构成投资建议', W - 64, H - 54);
+    ctx.textAlign = 'left';
+
+    const url = cv.toDataURL('image/png');
+    $('#share-img').src = url;
+    $('#share-dl').onclick = () => {
+      const a = document.createElement('a');
+      a.href = url; a.download = 'AziQuant_' + (isMulti(X) ? r.name : TPL[r.template] + '_' + r.name).replace(/[\\/:*?"<>|\s]+/g, '_') + '.png';
+      a.click();
+    };
+    $('#dlg-share').showModal();
+  }
 
   function renderResults() {
     const X = S.result;
@@ -1115,33 +1319,38 @@
       return;
     }
     if (isMulti(X)) { renderMulti(); return; }
-    const r = X.rule, s = X.sum, H = X.health, D = X.dates;
+    const r = X.rule, s = X.sum, H = X.health, D = X.dates, st = tradeStats(X);
     head('看结果', esc(TPL[r.template] + '（' + ruleDetail(r) + '）') + ' · ' + esc(r.name) + (isFut(r) ? (short(r) ? '，做空' : '，做多') : '') + ' · ' + r.start + ' 到 ' + r.end + ' · 本金 ' + nf.format(r.cash) + ' 元',
-      '<button class="btn" type="button" data-edit="1">' + ic('back') + '改规则</button>' + (X.saved_at ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn' + (S.demo ? '' : ' primary') + '" type="button" id="save" title="快捷键 ' + MOD + ' + S">' + ic('save') + '存到我的记录</button>'), r.sample);
+      '<button class="btn" type="button" data-edit="1">' + ic('back') + '改规则</button>' +
+      '<button class="btn" type="button" id="share-btn">' + ic('share') + '导出分享图</button>' +
+      (X.saved_at ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn' + (S.demo ? '' : ' primary') + '" type="button" id="save" title="快捷键 ' + MOD + ' + S">' + ic('save') + '存到我的记录</button>'), r.sample);
     const fills = X.trades.filter((t) => t.status === 'filled'), buys = fills.filter((t) => t.side === 'buy').length, sells = fills.length - buys;
     const opens = short(r) ? sells : buys;
     const figs =
-      fig('总收益', pct(s.ret, true), nw(nf.format(r.cash) + ' 元') + '最后变成 ' + nw(nf.format(s.final) + ' 元') + (s.open_trips ? '（最后一天还拿着，按收盘价算）' : '') + '。') +
-      fig('一直拿着不动', pct(X.hold.ret, true), isFut(r) ? '同样最多 ' + r.lots + ' 手，第一天开盘做多，一直拿到最后。' : '同样的本金，第一天开盘买入，一直拿到最后。') +
-      fig('平均每年', pct(s.annual, true), '也叫「年化」：如果每年都按同样的速度涨跌，平均一年是这么多。') +
-      fig('最多从高点回落', pct(s.dd), s.dd ? '从最高的 ' + nw(nf.format(X.equity[s.dd_from]) + ' 元') + '跌到 ' + nw(nf.format(X.equity[s.dd_to]) + ' 元') + '，发生在 ' + nw(ym(D[s.dd_from]) + ' 到 ' + ym(D[s.dd_to])) + '。' : '一直没有从高点回落过。') +
-      fig('买卖次数', s.trades + '<small>次</small>', (isFut(r) ? '开仓 ' + opens + ' 次，平仓 ' + (fills.length - opens) : '买 ' + buys + ' 次，卖 ' + sells) + ' 次，配成 ' + s.trips + ' 笔完整买卖' + (s.open_trips ? '，其中 ' + s.open_trips + ' 笔还拿着' : '') + '。') +
-      fig('交易成本', nf.format(s.fees + s.slip) + '<small>元</small>', feeWord(X) + ' ' + nw(nf.format(s.fees) + ' 元') + '，滑点约 ' + nw(nf.format(s.slip) + ' 元') + '。');
-    const eq = lineChart({ id: 'eq', w: 720, h: 300, dates: D, label: '资金变化：这条规则和一直拿着不动', base: r.cash, yfmt: wan,
-      series: [{ vals: X.hold.equity, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: '一直拿着', sub: pct(X.hold.ret, true) }, { vals: X.equity, color: 'var(--series-1)', w: 2, label: '这条规则', sub: pct(s.ret, true) }],
+      fig('总收益', pct(s.ret, true), nw(nf.format(r.cash) + ' 元') + ' → ' + nw(nf.format(s.final) + ' 元') + (s.open_trips ? '（期末仍持仓）' : '') + '。', signCls(s.ret)) +
+      fig('一直拿着不动', pct(X.hold.ret, true), isFut(r) ? '同等最多 ' + r.lots + ' 手做多持有对照。' : '同期买入持有对照，便于衡量超额收益。', signCls(X.hold.ret)) +
+      fig('年化收益', pct(s.annual, true), '收益回撤比 ' + nw(st.calmar) + '（年化 ÷ 最大回撤）。', signCls(s.annual)) +
+      fig('最大回撤', pct(s.dd), s.dd ? nw(ym(D[s.dd_from]) + ' ~ ' + ym(D[s.dd_to])) + '，高点 ' + nw(nf.format(X.equity[s.dd_from])) + ' → ' + nw(nf.format(X.equity[s.dd_to])) + '。' : '全程无显著回撤。') +
+      fig('出手频次 / 空仓率', st.freq.toFixed(1) + '<small>次/年</small>', '空仓率 ' + nw((st.emptyRate * 100).toFixed(0) + '%') + ' · 共 ' + s.trades + ' 次（' + (isFut(r) ? '开 ' + opens + ' 平 ' + (fills.length - opens) : '买 ' + buys + ' 卖 ' + sells) + '，' + s.trips + ' 笔完整）。') +
+      fig('双边摩擦损耗', nf.format(st.friction) + '<small>元</small>', '占本金 ' + nw((st.frictionPct * 100).toFixed(2) + '%') + '：' + feeWord(X) + ' ' + nw(nf.format(s.fees)) + ' + 滑点 ' + nw(nf.format(s.slip)) + '。');
+    const eq = lineChart({ id: 'eq', w: 720, h: 256, dates: D, label: '资金变化：这条规则和一直拿着不动', base: r.cash, yfmt: wan,
+      series: [{ vals: X.hold.equity, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: '一直拿着', sub: pct(X.hold.ret, true) }, { vals: X.equity, color: 'var(--series-1)', w: 2.2, label: '这条规则', sub: pct(s.ret, true) }],
       band: s.dd > 0.02 ? { from: s.dd_from, to: s.dd_to, label: '最多回落 ' + pct(s.dd) } : null });
+    const ddc = ddChart('dd-ch', D, X.equity);
     const HOW = how(r, X.stamp);
     const items = H.items.map((c) => '<li class="h-item"><h3>' + esc(c.title) + '</h3>' + stateChip(c.status) +
       (c.key === 'hold' ? '<table class="mini"><thead><tr><th scope="col"><span class="sr-only">项目</span></th><th scope="col">这条规则</th><th scope="col">一直拿着</th></tr></thead><tbody><tr><th scope="row">总收益</th><td>' + pct(c.numbers.rule, true) + '</td><td>' + pct(c.numbers.hold, true) + '</td></tr><tr><th scope="row">最多从高点回落</th><td>' + pct(c.numbers.rule_dd) + '</td><td>' + pct(c.numbers.hold_dd) + '</td></tr></tbody></table>' : '<p>' + esc(c.text) + '</p>') +
       '<details class="how"><summary>' + ic('chev') + '怎么算的</summary><div>' + HOW[c.key] + '</div></details></li>').join('');
-    const health = '<section class="panel health" aria-labelledby="hc-h"><div class="panel-h"><h2 id="hc-h">体检</h2><span class="grow"></span><span class="h-score">能检查的 <span class="num">' + H.n + '</span> 项里通过 <span class="num">' + H.passed + '</span> 项</span>' +
+    const health = '<section class="panel health" aria-labelledby="hc-h"><div class="panel-h"><h2 id="hc-h">回测体检</h2><span class="grow"></span><span class="h-score">通过 <span class="num">' + H.passed + ' / ' + H.n + '</span> 项</span>' +
       (H.made ? '' : '<p class="h-lost">这个规则在这段时间没赚钱</p>') + '</div><p class="h-fixed">' + FIXED + '</p><ul class="h-list">' + items + '</ul></section>';
-    const demo = S.demo ? '<div class="demo-bar"><div><strong>这是一个例子，用的是编出来的示例数据。</strong><p>左边是这条规则过去的结果，右边的体检说这个结果有多可靠。看明白了，就换成你自己的数据试。</p></div><button class="btn" type="button" data-edit="1">改改这条规则</button><a class="btn primary" href="#/data">换成你的数据 ' + ic('arrow') + '</a></div>' : '';
+    const demo = S.demo ? '<div class="demo-bar"><div><strong>30 秒体验示例（内置演示数据）</strong><p>左边是净值与回撤双图及摩擦拆解，右边是五项稳健性体检。点击「导出分享图」可一键生成高清成绩单海报。</p></div><button class="btn" type="button" data-edit="1">改改这条规则</button><a class="btn primary" href="#/data">导入我的数据 ' + ic('arrow') + '</a></div>' : '';
     $('#content').innerHTML = demo +
       '<div class="res-top"><section class="panel" aria-labelledby="fig-h"><h2 class="sr-only" id="fig-h">主要数字</h2><div class="figs">' + figs + '</div>' +
-      '<div class="chart-wrap"><div class="chart-cap"><span>资金变化（元）<a class="btn link xs" href="#tr-h" data-jump style="margin-left:10px">往下看每次买卖的原因 ↓</a></span><span class="legend"><span><i class="sw" style="color:var(--series-1)"></i>这条规则</span><span><i class="sw dash" style="color:var(--series-ref)"></i>一直拿着不动</span><span><i class="sw" style="border-top:8px solid var(--band);vertical-align:-2px"></i>最多回落的那段</span></span></div>' + eq.svg + '</div>' +
+      '<div class="chart-wrap"><div class="chart-cap"><span>资金净值变化（元）<a class="btn link xs" href="#tr-h" data-jump style="margin-left:10px">往下看每次买卖的原因 ↓</a></span><span class="legend"><span><i class="sw" style="color:var(--series-1)"></i>这条规则</span><span><i class="sw dash" style="color:var(--series-ref)"></i>一直拿着不动</span><span><i class="sw" style="border-top:8px solid var(--band);vertical-align:-2px"></i>最大回撤区间</span></span></div>' + eq.svg + '</div>' +
+      '<div class="dd-wrap"><div class="chart-cap"><span>动态回撤（相对历史高点）</span><span class="xs faint">悬停或用方向键查看当日回撤</span></div>' + ddc.svg + '</div>' +
       X.notes.map((t) => '<p class="limit-note">' + ic('info') + '<span>' + esc(t) + '。</span></p>').join('') + '</section>' + health + '</div>' + tradesPanel();
     attachHover('eq', eq, (i) => '<b>' + D[i] + '</b><br>这条规则 ' + nf.format(X.equity[i]) + ' 元<br>一直拿着 ' + nf.format(X.hold.equity[i]) + ' 元');
+    attachHover('dd-ch', ddc, (i) => '<b>' + D[i] + '</b><br>相对高点回撤 ' + pct(ddc.dd[i]));
     bindPx(); bindResults();
   }
 
@@ -1229,7 +1438,10 @@
   }
   function bindResults() {
     const c = $('#content');
-    $('#page-head').onclick = (e) => { if (e.target.closest('[data-edit],[data-code]')) editResult(S.result); };
+    $('#page-head').onclick = (e) => {
+      if (e.target.closest('[data-edit],[data-code]')) editResult(S.result);
+      if (e.target.closest('#share-btn')) openShareCard(S.result);
+    };
     const press = () => { $$('.mk-btn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.mk === S.sel)); $('#why').innerHTML = whyHtml(markers()); };
     const goYear = (y) => { S.sel = null; setWin(one().dates.findIndex((d) => d.slice(0, 4) === y), S.win.span); redrawTrades(); $('[data-year="' + y + '"]').focus(); };
     c.onkeydown = (e) => {
@@ -1322,19 +1534,22 @@
     if (!X.hc.on && $('#save')) { $('#save').disabled = false; $('#save').title = '快捷键 ' + MOD + ' + S'; }
   }
   function renderMulti() {
-    const X = S.result, r = X.rule, s = X.sum, B = X.bench, d = X.dates, end = d.length - 1, wait = X.hc && X.hc.on;
+    const X = S.result, r = X.rule, s = X.sum, B = X.bench, d = X.dates, end = d.length - 1, wait = X.hc && X.hc.on, st = tradeStats(X);
     head('看结果', esc(r.name) + ' · 写 Python · ' + r.start + ' 到 ' + r.end + ' · 本金 ' + nf.format(r.cash) + ' 元',
-      '<button class="btn" type="button" data-code="0">' + ic('back') + '改代码</button>' + (X.saved_at ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn primary" type="button" id="save"' + (wait ? ' disabled title="体检算完就能存"' : ' title="快捷键 ' + MOD + ' + S"') + '>' + ic('save') + '存到我的记录</button>'), r.sample);
+      '<button class="btn" type="button" data-code="0">' + ic('back') + '改代码</button>' +
+      '<button class="btn" type="button" id="share-btn">' + ic('share') + '导出分享图</button>' +
+      (X.saved_at ? '<a class="btn" href="#/records">' + ic('check') + '已存，去我的记录</a>' : '<button class="btn primary" type="button" id="save"' + (wait ? ' disabled title="体检算完就能存"' : ' title="快捷键 ' + MOD + ' + S"') + '>' + ic('save') + '存到我的记录</button>'), r.sample);
     const ok = X.trades.filter((t) => t.status === 'filled'), buys = ok.filter((t) => t.side === 'buy').length, held = posAt(X, end)[1].length;
-    const figs = fig('总收益', pct(s.ret, true), nw(nf.format(r.cash) + ' 元') + '最后变成 ' + nw(yuan(s.final)) + (held ? '（最后一天还拿着 ' + held + ' 只，按收盘价算）' : '') + '。' + zeroText(s.zero)) +
-      (B ? fig(esc(B.name), pct(B.ret, true), '脚本里写的比较对象，同一段时间的涨跌。') : fig('比较对象', '—', /^\s*set_benchmark\(/m.test(X.src) ? '脚本里写了和谁比，可是数据里找不到它。' : '脚本里没写和谁比。写上 <code>set_benchmark</code> 就会比。')) +
-      fig('平均每年', pct(s.annual, true), '也叫「年化」：如果每年都按同样的速度涨跌，平均一年是这么多。') +
-      fig('最多从高点回落', pct(s.dd), s.dd ? '从最高的 ' + nw(yuan(X.equity[s.dd_from])) + '跌到 ' + nw(yuan(X.equity[s.dd_to])) + '，发生在 ' + nw(ym(d[s.dd_from]) + ' 到 ' + ym(d[s.dd_to])) + '。' : '一直没有从高点回落过。') +
-      fig('买卖次数', ok.length + '<small>次</small>', '买 ' + buys + ' 次，卖 ' + (ok.length - buys) + ' 次，分在 ' + X.days.filter((g) => g.buy.length + g.sell.length).length + ' 天里。' + (s.missed ? '另有 ' + s.missed + ' 次没成交。' : '')) +
-      fig('交易成本', nf.format(s.fees + s.slip) + '<small>元</small>', '佣金和印花税 ' + nw(yuan(s.fees)) + '，滑点约 ' + nw(yuan(s.slip)) + '。');
-    const eq = lineChart({ id: 'eq', w: 720, h: 300, dates: d, label: '资金变化：这个脚本' + (B ? '和' + B.name : ''), base: r.cash, yfmt: wan,
-      series: (B ? [{ vals: B.vals, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: esc(B.name), sub: pct(B.ret, true) }] : []).concat([{ vals: X.equity, color: 'var(--series-1)', w: 2, label: '这个脚本', sub: pct(s.ret, true) }]),
+    const figs = fig('总收益', pct(s.ret, true), nw(nf.format(r.cash) + ' 元') + ' → ' + nw(yuan(s.final)) + (held ? '（期末持 ' + held + ' 只）' : '') + '。' + zeroText(s.zero), signCls(s.ret)) +
+      (B ? fig(esc(B.name), pct(B.ret, true), '脚本里写的比较对象，同期涨跌。', signCls(B.ret)) : fig('比较对象', '—', /^\s*set_benchmark\(/m.test(X.src) ? '脚本里写了和谁比，可是数据里找不到它。' : '脚本里没写和谁比。写上 <code>set_benchmark</code> 就会比。')) +
+      fig('年化收益', pct(s.annual, true), '收益回撤比 ' + nw(st.calmar) + '（年化 ÷ 最大回撤）。', signCls(s.annual)) +
+      fig('最大回撤', pct(s.dd), s.dd ? nw(ym(d[s.dd_from]) + ' ~ ' + ym(d[s.dd_to])) + '，高点 ' + nw(yuan(X.equity[s.dd_from])) + ' → ' + nw(yuan(X.equity[s.dd_to])) + '。' : '全程无显著回撤。') +
+      fig('出手频次 / 空仓率', st.freq.toFixed(1) + '<small>次/年</small>', '空仓率 ' + nw((st.emptyRate * 100).toFixed(0) + '%') + ' · 买 ' + buys + ' 卖 ' + (ok.length - buys) + ' 次' + (s.missed ? '（' + s.missed + ' 次未成交）' : '') + '。') +
+      fig('双边摩擦损耗', nf.format(st.friction) + '<small>元</small>', '占本金 ' + nw((st.frictionPct * 100).toFixed(2) + '%') + '：税费 ' + nw(yuan(s.fees)) + ' + 滑点 ' + nw(yuan(s.slip)) + '。');
+    const eq = lineChart({ id: 'eq', w: 720, h: 256, dates: d, label: '资金变化：这个脚本' + (B ? '和' + B.name : ''), base: r.cash, yfmt: wan,
+      series: (B ? [{ vals: B.vals, color: 'var(--series-ref)', dash: '5 4', w: 1.75, label: esc(B.name), sub: pct(B.ret, true) }] : []).concat([{ vals: X.equity, color: 'var(--series-1)', w: 2.2, label: '这个脚本', sub: pct(s.ret, true) }]),
       band: s.dd > 0.02 ? { from: s.dd_from, to: s.dd_to, label: '最多回落 ' + pct(s.dd) } : null });
+    const ddc = ddChart('dd-ch', d, X.equity);
     // 脚本里 record 记下的数字，每个名字一张小图
     const pos = new Map(d.map((x, i) => [x, i])), recs = Object.keys(X.records || {}).map((k, n) => {
       const vals = d.map(() => null); let last = null, j = 0; const src = X.records[k];
@@ -1344,9 +1559,11 @@
     }).filter((x) => x.vals.some((v) => v != null));
     const recHtml = recs.length ? '<section class="panel recs-p" aria-labelledby="rec-h"><div class="panel-h"><h2 id="rec-h">脚本记下的数字</h2><span class="hint">用 record 记的，没记的日子沿用前一次。</span></div>' + recs.map((x) => '<div class="chart-wrap"><div class="chart-cap"><span>' + esc(x.k) + '</span></div><div>' + x.ch.svg + '</div></div>').join('') + '</section>' : '';
     $('#content').innerHTML = '<div class="res-top"><section class="panel" aria-labelledby="fig-h"><h2 class="sr-only" id="fig-h">主要数字</h2><div class="figs">' + figs + '</div>' +
-      '<div class="chart-wrap"><div class="chart-cap"><span>资金变化（元）<a class="btn link xs" href="#tr-h" data-jump="mv" style="margin-left:10px">往下看每次换仓 ↓</a></span></div>' + eq.svg + '</div>' +
+      '<div class="chart-wrap"><div class="chart-cap"><span>资金净值变化（元）<a class="btn link xs" href="#tr-h" data-jump="mv" style="margin-left:10px">往下看每次换仓 ↓</a></span></div>' + eq.svg + '</div>' +
+      '<div class="dd-wrap"><div class="chart-cap"><span>动态回撤（相对历史高点）</span><span class="xs faint">悬停或用方向键查看当日回撤</span></div>' + ddc.svg + '</div>' +
       X.notes.map((t) => '<p class="limit-note">' + ic('info') + '<span>' + esc(t) + '。</span></p>').join('') + '</section><section class="panel health" id="health" aria-labelledby="hc-h">' + healthHtml(X) + '</section></div>' + recHtml + '<div id="mv"></div>';
     attachHover('eq', eq, (i) => '<b>' + d[i] + '</b><br>这个脚本 ' + yuan(X.equity[i]) + (B && B.vals[i] != null ? '<br>' + esc(B.name) + ' 折算 ' + yuan(B.vals[i]) : ''));
+    attachHover('dd-ch', ddc, (i) => '<b>' + d[i] + '</b><br>相对高点回撤 ' + pct(ddc.dd[i]));
     recs.forEach((x, n) => attachHover('rec' + n, x.ch, (i) => '<b>' + d[i] + '</b><br>' + esc(x.k) + ' ' + (x.vals[i] == null ? '—' : nfv.format(x.vals[i]))));
     bindResults(); const old = $('#content').onclick; $('#content').onclick = (e) => { if (!clickMulti(e)) old(e); };
     $('#content').onchange = (e) => { if (e.target.id === 'mv-day' && e.target.value) { S.mv.day = nearDay(X, e.target.value); drawMulti('#mv-day'); } };

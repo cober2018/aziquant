@@ -351,3 +351,127 @@ def import_zip(con, zip_path: str | Path, years: set[int] | None = None, codes: 
 
 def import_folder(con, folder: str | Path) -> list[PackReport]:
     return [import_zip(con, p) for p in sorted(Path(folder).glob("*.zip"))]
+
+
+_DATE_ALIASES = ("trade_date", "date", "datetime", "dt", "day", "交易日期", "日期")
+_CODE_ALIASES = ("ts_code", "code", "symbol", "ticker", "stock_code", "代码", "标的代码")
+_VOL_ALIASES = ("vol", "volume", "成交量")
+
+
+def _read_expr(path: Path) -> str:
+    return "read_parquet(?)" if path.suffix.lower() in (".parquet", ".parq") else "read_csv_auto(?, header=true, ignore_errors=false)"
+
+
+def _infer_flat_table(path: Path, cols_lower: dict[str, str]) -> str:
+    base = table_name(path.stem)
+    if base in KEYS:
+        return base
+    low = path.stem.lower()
+    if "etf" in low or "fund" in low:
+        return "fund_daily"
+    if "cb" in low or "bond" in low:
+        return "cb_daily"
+    if "index" in low or "idx" in low:
+        return "index_daily"
+    if "fut" in low:
+        return "main_continuous_daily"
+    return "daily"
+
+
+def inspect_data_file(path: str | Path) -> PackInfo:
+    """校验单个标准 Parquet / CSV 行情文件（兼容知数 D1/D3/D4 标准表与通用 OHLCV）。"""
+    p = Path(path)
+    con = duckdb.connect()
+    try:
+        cols = [r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {_read_expr(p)}", [str(p)]).fetchall()]
+    except duckdb.Error as e:
+        raise ImportError_(f"这个文件读不懂，格式还不支持：{e}") from None
+    finally:
+        con.close()
+    cols_lower = {c.lower(): c for c in cols}
+    base = table_name(p.stem)
+    if base in KEYS and all(k in cols for k in KEYS[base]):
+        return PackInfo([], [], 0, 0)
+    has_date = any(a in cols_lower for a in _DATE_ALIASES)
+    has_close = "close" in cols_lower or "收盘" in cols_lower or "收盘价" in cols_lower
+    if not (has_date and has_close):
+        raise ImportError_("这个文件缺少必需的行情列（日期、收盘价），格式还不支持")
+    return PackInfo([], [], 0, 0)
+
+
+def import_data_file(con, file_path: str | Path) -> PackReport:
+    """直接导入单个标准 Parquet / CSV 文件到本地 DuckDB。"""
+    p = Path(file_path)
+    rep = PackReport(file=p.name, package=p.stem, version="local")
+    sha = _sha256(p)
+    if con.execute("SELECT 1 FROM _imports WHERE sha256 = ?", [sha]).fetchone():
+        rep.skipped.append(f"{p.name}：以前导过，跳过")
+        return rep
+    try:
+        inspect_data_file(p)
+    except ImportError_ as e:
+        rep.error = str(e)
+        return rep
+
+    ver = version_key(p.stem)
+    tmp = Path(tempfile.mkdtemp(prefix="zsbt_flat_"))
+    try:
+        probe = duckdb.connect()
+        try:
+            col_types = probe.execute(f"DESCRIBE SELECT * FROM {_read_expr(p)}", [str(p)]).fetchall()
+            cols = [r[0] for r in col_types]
+            cols_lower = {c.lower(): c for c in cols}
+            table = _infer_flat_table(p, cols_lower)
+            has_decimal = any("DECIMAL" in r[1].upper() for r in col_types)
+            if p.suffix.lower() in (".parquet", ".parq") and table in KEYS and all(k in cols for k in KEYS[table]) and not has_decimal:
+                pq_out = p
+            elif p.suffix.lower() in (".parquet", ".parq") and table in KEYS and all(k in cols for k in KEYS[table]) and has_decimal:
+                sel = ", ".join(f"CAST({_q(r[0])} AS DOUBLE) AS {_q(r[0])}" if "DECIMAL" in r[1].upper() else _q(r[0]) for r in col_types)
+                pq_out = tmp / f"{table}.parquet"
+                target = str(pq_out).replace("'", "''")
+                probe.execute(f"COPY (SELECT {sel} FROM {_read_expr(p)}) TO '{target}' (FORMAT PARQUET)", [str(p)])
+            else:
+                date_col = next((cols_lower[a] for a in _DATE_ALIASES if a in cols_lower), None)
+                code_col = next((cols_lower[a] for a in _CODE_ALIASES if a in cols_lower), None)
+                close_col = next((cols_lower[a] for a in ("close", "收盘", "收盘价") if a in cols_lower), None)
+                open_col = next((cols_lower[a] for a in ("open", "开盘", "开盘价") if a in cols_lower), close_col)
+                high_col = next((cols_lower[a] for a in ("high", "最高", "最高价") if a in cols_lower), close_col)
+                low_col = next((cols_lower[a] for a in ("low", "最低", "最低价") if a in cols_lower), close_col)
+                vol_col = next((cols_lower[a] for a in _VOL_ALIASES if a in cols_lower), None)
+                adj_col = cols_lower.get("adj_factor")
+                fallback_code = re.sub(r"[^A-Za-z0-9._-]", "", p.stem).upper() or "CUSTOM"
+                code_sql = f"CAST({_q(code_col)} AS VARCHAR)" if code_col else f"'{fallback_code}'"
+                vol_sql = f"CAST({_q(vol_col)} AS DOUBLE)" if vol_col else "1000000.0"
+                adj_sql = f", CAST({_q(adj_col)} AS DOUBLE) AS adj_factor" if adj_col else ""
+                pq_out = tmp / f"{table}.parquet"
+                target = str(pq_out).replace("'", "''")
+                probe.execute(f"""COPY (
+                    SELECT {code_sql} AS ts_code,
+                           CAST({_q(date_col)} AS DATE) AS trade_date,
+                           CAST({_q(open_col)} AS DOUBLE) AS open,
+                           CAST({_q(high_col)} AS DOUBLE) AS high,
+                           CAST({_q(low_col)} AS DOUBLE) AS low,
+                           CAST({_q(close_col)} AS DOUBLE) AS close,
+                           {vol_sql} AS vol{adj_sql}
+                    FROM {_read_expr(p)}
+                    WHERE {_q(date_col)} IS NOT NULL AND {_q(close_col)} IS NOT NULL
+                ) TO '{target}' (FORMAT PARQUET)""", [str(p)])
+        finally:
+            probe.close()
+
+        prev_last = None
+        if _exists(con, table) and "trade_date" in [c for c, _ in _columns(con, _q(table))]:
+            prev_last = con.execute(f"SELECT max(trade_date) FROM {_q(table)}").fetchone()[0]
+        n_in, added, clash = _load_file(con, table, pq_out, ver)
+        t = rep.tables.setdefault(table, TableReport(table))
+        t.rows_added += added
+        t.conflicts += clash
+        t.gaps += [g for g in _gaps(con, table, prev_last) if g not in t.gaps]
+        con.execute("INSERT INTO _imports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [sha, rep.package, rep.version, p.name, table, n_in, added, datetime.now()])
+        _summary(con, table, t)
+    except duckdb.Error as e:
+        rep.error = f"导入失败，文件格式可能不兼容：{e}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return rep

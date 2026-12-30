@@ -449,3 +449,41 @@ def test_examples_say_what_to_compare_with(start):
     assert c.ok("GET", "/api/py/range?sample=1&whole=0")["last_health"] is not None
     j, logs = finish(c, py(c, ex["rise"]))
     assert j["status"] == "done" and any("000300.SH" in x["text"] for x in logs)
+
+
+def test_import_standard_parquet_and_csv(start, tmp_path):
+    """支持直接导入标准 OHLCV Parquet 与 CSV（含 D1/D3/D4 标准表结构），并可直接回测。"""
+    import duckdb
+    c = start()
+    # 1. 标准 Parquet（D1/D3/D4 同构）
+    pq = tmp_path / "daily_2025.parquet"
+    con = duckdb.connect()
+    con.execute(f"""COPY (
+        SELECT '600519.SH' AS ts_code,
+               DATE '2025-01-02' + INTERVAL (i) DAY AS trade_date,
+               100.0 + i * 0.5 AS open,
+               101.0 + i * 0.5 AS high,
+               99.5 + i * 0.5 AS low,
+               100.5 + i * 0.5 AS close,
+               10000.0 AS vol
+        FROM range(60) t(i)
+    ) TO '{pq}' (FORMAT PARQUET)""")
+    con.close()
+    rep_pq = c.load(pq)
+    assert any(t["table"] == "daily" and t["rows_added"] == 60 for t in rep_pq["tables"])
+    bt = c.ok("POST", "/api/backtest", {"template": "buy_hold", "code": "600519.SH", "sample": False, "cash": 100_000})
+    assert bt["sum"]["final"] > 100_000
+
+    # 2. 标准通用 OHLCV CSV（别名列名 date / symbol / volume）
+    csv_file = tmp_path / "etf_510300.csv"
+    lines = ["date,symbol,open,high,low,close,volume"]
+    for i in range(40):
+        d = date.fromordinal(date(2025, 1, 2).toordinal() + i)
+        if d.weekday() < 5:
+            lines.append(f"{d.isoformat()},510300.SH,{4.0+i*0.01:.3f},{4.05+i*0.01:.3f},{3.98+i*0.01:.3f},{4.02+i*0.01:.3f},50000")
+    csv_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rep_csv = c.load(csv_file)
+    assert any(t["table"] in ("daily", "fund_daily") and t["rows_added"] > 20 for t in rep_csv["tables"])
+    bt2 = c.ok("POST", "/api/backtest", {"template": "buy_hold", "code": "510300.SH", "sample": False, "cash": 100_000})
+    assert bt2["sum"]["trades"] >= 1
+

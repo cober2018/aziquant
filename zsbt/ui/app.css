@@ -3,45 +3,46 @@
 /* ---------- 1 原始值 ---------- */
 :root {
   --gray-0: #ffffff;
-  --gray-25: #f7f8fa;
-  --gray-50: #f1f3f6;
-  --gray-100: #e7eaef;
-  --gray-200: #d6dbe2;
-  --gray-400: #8f99a8;
-  --gray-500: #5d6878;
-  --gray-600: #4a5463;
-  --gray-800: #232a35;
-  --gray-900: #161b23;
-  --ink-950: #0f1318;
-  --ink-900: #151a21;
-  --ink-850: #1a2029;
-  --ink-800: #212833;
-  --ink-700: #2c3440;
-  --ink-600: #3a4350;
-  --ink-300: #9aa4b2;
-  --ink-200: #b9c1cc;
-  --ink-100: #e4e8ee;
-  --blue-50: #eaf0fc;
-  --blue-100: #d6e2fa;
-  --blue-600: #1f56c3;
-  --blue-700: #1946a3;
-  --blue-300: #8fb0f3;
-  --blue-400: #6f97ee;
-  --blue-dark-soft: #1c2a45;
-  --amber-50: #fbf1e3;
-  --amber-700: #8a4b0b;
-  --amber-300: #f0b46a;
-  --amber-dark-soft: #3a2a17;
-  --red-600: #c8312f;
-  --red-400: #f07a78;
-  --green-700: #17803a;
-  --green-400: #4cc47a;
+  --gray-25: #f8fafc;
+  --gray-50: #f1f5f9;
+  --gray-100: #e2e8f0;
+  --gray-200: #cbd5e1;
+  --gray-400: #94a3b8;
+  --gray-500: #64748b;
+  --gray-600: #475569;
+  --gray-800: #1e293b;
+  --gray-900: #0f172a;
+  --ink-950: #090d16;
+  --ink-900: #111827;
+  --ink-850: #182234;
+  --ink-800: #1e293b;
+  --ink-700: #273449;
+  --ink-600: #334155;
+  --ink-300: #94a3b8;
+  --ink-200: #cbd5e1;
+  --ink-100: #f8fafc;
+  --blue-50: #eff6ff;
+  --blue-100: #dbeafe;
+  --blue-600: #2563eb;
+  --blue-700: #1d4ed8;
+  --blue-300: #93c5fd;
+  --blue-400: #60a5fa;
+  --blue-dark-soft: #172554;
+  --amber-50: #fffbeb;
+  --amber-700: #b45309;
+  --amber-300: #fcd34d;
+  --amber-dark-soft: #3a2611;
+  --red-600: #dc2626;
+  --red-400: #f87171;
+  --green-700: #059669;
+  --green-400: #34d399;
   --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px;
-  --r-1: 4px; --r-2: 6px; --r-3: 8px;
-  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 26px;
-  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r-1: 6px; --r-2: 8px; --r-3: 12px;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 15.5px; --fs-xl: 20px; --fs-2xl: 26px;
+  --font: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
 }
 
 /* ---------- 2 语义（浅色） ---------- */
@@ -208,7 +209,7 @@ svg { display: block; }
 .statusbar strong { color: var(--text-2); font-weight: 550; }
 
 /* ---------- 通用部件 ---------- */
-.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); box-shadow: var(--shadow-sm); }
 .panel-h { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-3) var(--panel-pad); border-bottom: 1px solid var(--border); }
 .panel-h h2 { font-size: var(--fs-lg); }
 .panel-h .grow { flex: 1; min-width: 0; }
@@ -656,3 +657,61 @@ code { font-family: var(--mono); font-size: 0.95em; color: var(--text); }
 .gloss h4 { font-size: var(--fs-sm); color: var(--text-2); }
 .recs-p { margin-top: var(--s-4); }
 .recs-p .chart-wrap > div { position: relative; }
+
+/* ---------- 开源版极简工作台 & 分享卡精修 ---------- */
+.data-grid.solo { grid-template-columns: minmax(0, 1fr); max-width: 960px; }
+.hero-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); padding: var(--s-8) var(--s-8) var(--s-6); box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: var(--s-5); }
+.hero-card.over { border-color: var(--primary); background: var(--primary-soft); }
+.hero-top { display: flex; flex-direction: column; gap: var(--s-2); max-width: 64ch; }
+.hero-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
+.hero-sub { font-size: var(--fs-md); color: var(--text-2); line-height: 1.65; }
+.hero-acts { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; }
+.hero-acts .btn.lg { height: 44px; padding: 0 22px; font-size: 15px; font-weight: 600; }
+.hero-pillars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); padding-top: var(--s-4); border-top: 1px solid var(--border); }
+.pillar { display: flex; gap: var(--s-2); align-items: flex-start; }
+.pillar .p-ico { width: 28px; height: 28px; border-radius: var(--r-2); background: var(--surface-2); color: var(--primary-text); display: grid; place-items: center; flex: none; margin-top: 1px; }
+.pillar b { display: block; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.pillar span { display: block; font-size: var(--fs-xs); color: var(--text-3); line-height: 1.45; margin-top: 2px; }
+.eco-note { font-size: var(--fs-xs); color: var(--text-3); display: flex; align-items: center; gap: 6px; padding-top: var(--s-2); }
+.eco-note code { font-size: 11.5px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; color: var(--text-2); }
+.service-fold { border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); padding: var(--s-3) var(--s-4); }
+.service-fold > summary { cursor: pointer; font-size: var(--fs-sm); font-weight: 550; color: var(--text-2); list-style: none; display: flex; align-items: center; gap: 6px; }
+.service-fold > summary::-webkit-details-marker { display: none; }
+.service-fold > summary .icon { width: 14px; height: 14px; transition: transform 160ms var(--ease-out); }
+.service-fold[open] > summary .icon { transform: rotate(90deg); }
+.service-fold > div { margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px solid var(--border); }
+
+/* 搭规则：高级交易成本折叠 */
+.adv-fees { border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); padding: var(--s-2) var(--s-3); }
+.adv-fees > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: var(--s-2); font-size: var(--fs-sm); font-weight: 550; color: var(--text); padding: 2px 0; }
+.adv-fees > summary::-webkit-details-marker { display: none; }
+.adv-fees > summary .icon { width: 14px; height: 14px; color: var(--text-3); transition: transform 160ms var(--ease-out); }
+.adv-fees[open] > summary .icon.chev { transform: rotate(90deg); }
+.adv-fees > summary .fee-chip { margin-left: auto; font-size: var(--fs-xs); font-weight: 500; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.adv-fees .adv-body { margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px solid var(--border); }
+
+/* 看结果：净值+回撤双图 & 色彩分级 */
+.fig .f-v.pos { color: var(--up); }
+.fig .f-v.neg { color: var(--down); }
+.dd-wrap { padding: 0 var(--panel-pad) var(--s-3); border-top: 1px dashed var(--border); margin-top: var(--s-1); padding-top: var(--s-2); }
+.chart .area-eq { fill: var(--series-1); opacity: 0.08; stroke: none; }
+.chart .area-dd { fill: var(--down); opacity: 0.14; stroke: none; }
+.chart .line-dd { stroke: var(--down); fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+
+/* 分享图弹窗 */
+.share-dlg { width: min(760px, calc(100vw - 48px)); }
+.share-stage { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-3); display: flex; justify-content: center; }
+.share-stage img { width: 100%; height: auto; border-radius: var(--r-2); box-shadow: var(--shadow-sm); display: block; }
+
+@media (max-width: 780px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .side { grid-row: 1; border-right: 0; border-bottom: 1px solid var(--border); flex-direction: row; align-items: center; padding: var(--s-2) var(--s-3); gap: var(--s-2); overflow-x: auto; }
+  .nav { flex-direction: row; }
+  .nav .sub, .side-note { display: none; }
+  .side-foot { margin-top: 0; margin-left: auto; flex-direction: row; }
+  .statusbar { grid-column: 1; }
+  .hero-pillars { grid-template-columns: 1fr; }
+  .figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fees { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .setup { grid-template-columns: 1fr; }
+}

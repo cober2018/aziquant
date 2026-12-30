@@ -381,8 +381,8 @@ class App:
 
     def check_upload(self, name: str, length: int) -> str:
         name = re.sub(r'[\x00-\x1f/\\:*?"<>|]', "_", name)[-120:]
-        if not name.lower().endswith(".zip"):
-            raise Fail(415, "现在只能导入我们的数据包（.zip）。CSV、Excel 表格还不支持")
+        if not name.lower().endswith((".zip", ".parquet", ".parq", ".csv")):
+            raise Fail(415, "支持导入数据包（.zip）以及标准 Parquet / CSV 行情文件，其他格式还不支持")
         if length >= shutil.disk_usage(self.dir).free:
             raise Fail(507, "这台电脑的剩余空间不够放下这个文件")
         return name
@@ -409,6 +409,12 @@ class App:
         return {"upload": uid, "name": name, "minute": info["rows"] > 0, **info}
 
     def _inspect(self, path: Path, years=None, codes=None) -> dict:
+        if path.suffix.lower() in (".parquet", ".parq", ".csv"):
+            try:
+                info = importer.inspect_data_file(path)
+            except importer.ImportError_ as e:
+                raise Fail(400, str(e)) from None
+            return {**asdict(info), "free": shutil.disk_usage(self.dir).free}
         try:
             info = importer.inspect_zip(path, years, codes)
         except zipfile.BadZipFile:
@@ -447,7 +453,10 @@ class App:
             try:
                 with self.db() as con:
                     try:
-                        rep = importer.import_zip(con, path, years, codes)
+                        if path.suffix.lower() in (".parquet", ".parq", ".csv"):
+                            rep = importer.import_data_file(con, path)
+                        else:
+                            rep = importer.import_zip(con, path, years, codes)
                     finally:
                         con.execute("CHECKPOINT")
                         self._tables = self._read_tables(con)
