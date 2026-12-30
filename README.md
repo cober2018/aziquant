@@ -19,6 +19,8 @@
 
 ## 30 秒开箱即跑（1 条命令启动）
 
+> **macOS 免配置桌面安装包**：Apple Silicon（M 系列芯片）用户可直接前往 **[GitHub Releases（v0.2.0）](https://github.com/cober2018/aziquant/releases/tag/v0.2.0)** 下载原生 `.dmg` 离线安装包双击运行。
+
 环境要求：**Python `>= 3.10`**（macOS / Windows / Linux）。
 
 ```bash
