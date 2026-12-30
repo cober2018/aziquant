@@ -2,7 +2,7 @@
 1. Cleanroom security & Apache-2.0 license compliance (LICENSE + NOTICE, 0 leaks, .gitignore isolation);
 2. Built-in <2 MB mini demo ODS Parquet + standalone adj_factor.parquet + 2 Contract v2.0 strategies;
 3. 1-command out-of-the-box bootstrap (6/6 ODS->HFQ checks green + HFQ K-line B/S + attribution + FIFO ledger);
-4. Bilingual showcase README.md & README_EN.md with 5 2x Retina screenshots and data ecosystem entry.
+4. Chinese-only showcase README.md with 5 2x Retina screenshots and data ecosystem entry (no README_EN.md).
 """
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def test_one_command_demo_bootstrap_full_experience(tmp_path):
         c.srv.server_close()
 
 
-def test_bilingual_readmes_and_retina_screenshots():
+def test_chinese_readme_and_retina_screenshots():
     expected_imgs = [
         "01_data_pipeline_ods_parquet.png",
         "02_strategy_editor_and_spec.png",
@@ -140,14 +140,12 @@ def test_bilingual_readmes_and_retina_screenshots():
         raw = img.read_bytes()
         assert raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) > 50_000
 
-    readme_zh = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    readme_en = (REPO_ROOT / "README_EN.md").read_text(encoding="utf-8")
+    assert not (REPO_ROOT / "README_EN.md").exists(), "A-share-only repo should not keep redundant README_EN.md"
 
-    for doc in (readme_zh, readme_en):
-        for name in expected_imgs:
-            assert f"docs/images/{name}" in doc, f"Screenshot {name} not embedded in README"
-        assert "Apache-2.0" in doc
-        assert "dk.dreamotech.cn" in doc
-        assert "dreamotech.cn" in doc
-    assert "README_EN.md" in readme_zh
-    assert "README.md" in readme_en
+    readme_zh = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    for name in expected_imgs:
+        assert f"docs/images/{name}" in readme_zh, f"Screenshot {name} not embedded in README.md"
+    assert "Apache-2.0" in readme_zh
+    assert "dk.dreamotech.cn" in readme_zh
+    assert "dreamotech.cn" in readme_zh
+    assert "README_EN.md" not in readme_zh

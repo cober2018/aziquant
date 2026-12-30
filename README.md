@@ -9,10 +9,6 @@
 [![Engine: DuckDB Local](https://img.shields.io/badge/Engine-DuckDB_100%25_Offline-059669.svg)](#4-100-离线零云端上传local-first--zero-telemetry)
 [![Contract: v2.0 Attribution](https://img.shields.io/badge/Strategy_Contract-v2.0_FIFO_Verified-7c3aed.svg)](#3-强制-tag--reason-契约的-k-线-bs-买卖点与-fifo-盈亏归因对账)
 
-<p>
-  <b>简体中文</b> · <a href="README_EN.md">English</a>
-</p>
-
 </div>
 
 **AziQuant Pro V2（知数回测）** 是一套基于嵌入式 **DuckDB** 构建的 **100% 离线、100% 免费开源（Apache-2.0）** 桌面量化投研终端。无需搭建繁重数据库服务、不隐藏任何真实交易摩擦、不向云端上传一行策略源码——内置 `< 200 KB` 合规迷你 ODS Parquet + 独立 `adj_factor.parquet` 样本集，**`git clone` 后仅需 1 条命令即可在 30 秒内开箱体验从 `ODS → HFQ` 后复权管道校验到 K 线 `B/S` 买卖归因对账的完整闭环**。
