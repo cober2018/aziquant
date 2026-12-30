@@ -12,6 +12,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from test_server import Client, finish
 from zsbt import server
 
 
@@ -60,8 +61,6 @@ def _make_ods_parquet_dir(root: Path) -> Path:
 
 # ---- 1. ODS Parquet -> DuckDB HFQ Pipeline & Schema Mapping ----
 def test_ods_parquet_pipeline_inspect_map_validate_and_hfq_materialize(tmp_path):
-    from tests.test_server import Client
-
     ods_dir = _make_ods_parquet_dir(tmp_path)
     c = Client(tmp_path)
     try:
@@ -144,7 +143,6 @@ def test_ods_parquet_pipeline_inspect_map_validate_and_hfq_materialize(tmp_path)
 
 # ---- 2. Custom Strategy Script Contract Validation & Workspace CRUD ----
 def test_custom_strategy_contract_validation_and_workspace_crud(tmp_path):
-    from tests.test_server import Client
     from zsbt import lint
 
     # Missing initialize(context)
@@ -207,8 +205,6 @@ def on_bar(context, data):
 
 # ---- 3. Buy/Sell Coordinates, Attribution Accounting Identity & Explicit Friction Controls ----
 def test_kline_markers_attribution_and_explicit_friction_controls(tmp_path):
-    from tests.test_server import Client, finish
-
     src = """SYMBOL = 'DEMOA'
 FAST = 5
 SLOW = 20
