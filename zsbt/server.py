@@ -596,6 +596,109 @@ class App:
                 self._tables = self._read_tables(con)
         return res
 
+    def demo_bootstrap(self, body) -> dict:
+        """30 秒开箱即跑：一键完成内置 <2MB ODS Parquet + adj_factor.parquet 的 6 项管道绿灯校验、HFQ 落库、
+        2 个 Contract v2.0 示范策略播种及首屏 HFQ K 线 B/S + 归因 + 交易账本预计算。"""
+        self.idle()
+        demo_dir = pipeline.build_demo_ods_dir(self.dir)
+        insp = pipeline.inspect_source(demo_dir)
+        val = pipeline.validate_source(demo_dir, insp["mapping"])
+
+        # 1. 播种内置 2 个 Contract v2.0 示范策略至本地工作区（不覆盖用户同名已编辑文件）
+        demo_strat_dir = Path(__file__).resolve().parent / "demo" / "strategies"
+        seeded_titles = {
+            "01_donchian_atr_breakout.py": "趋势突破 + ATR 动态止损",
+            "02_rsi_bollinger_reversion.py": "RSI + 布林带均值回归",
+        }
+        primary_src = ""
+        primary_title = "趋势突破 + ATR 动态止损"
+        if demo_strat_dir.is_dir():
+            for pf in sorted(demo_strat_dir.glob("*.py")):
+                src_txt = pf.read_text(encoding="utf-8")
+                if pf.name.startswith("01_") or not primary_src:
+                    primary_src = src_txt
+                    primary_title = seeded_titles.get(pf.name, pf.stem)
+                dst = self.scripts_dir / pf.name
+                if not dst.exists():
+                    dst.write_text(src_txt, encoding="utf-8")
+                    dst.with_suffix(".meta.json").write_text(
+                        json.dumps({"title": seeded_titles.get(pf.name, pf.stem)}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+        if not primary_src:
+            primary_src = presets.PRESET_SCRIPTS[0]["src"]
+
+        # 2. 若本地库尚未落盘 daily_hfq 或显式要求刷新，执行 DuckDB ODS -> HFQ 管道入库
+        need_mat = bool(body.get("force")) or not any(t["id"] == "daily_hfq" for t in self.tables())
+        if need_mat:
+            with self.db() as con:
+                mat = pipeline.materialize_source(con, demo_dir, insp["mapping"])
+                self._tables = self._read_tables(con)
+        else:
+            mat = {
+                "path": str(demo_dir),
+                "rows_materialized": val["rows_total"],
+                "symbol_count": val["symbol_count"],
+                "symbols_preview": val["symbols_preview"],
+                "min_date": val["min_date"],
+                "max_date": val["max_date"],
+                "adj_factor_coverage": val["adj_factor_coverage"],
+                "ex_rights_events": val["ex_rights_events"],
+                "tables": [t["id"] for t in self.tables()],
+                "checks": val["checks"],
+            }
+
+        # 3. 同步预跑首套 Contract v2.0 示范策略，开箱即呈现 HFQ K 线 B/S 买卖点 + 归因表 + 完整交割单
+        names_map = dict(DEMO_NAMES)
+        with self.db() as con:
+            for table, col in (("stock_basic", "name"), ("fund_basic", "name"), ("index_basic", "name")):
+                if importer._exists(con, table) and {"ts_code", col} <= {c for c, _ in importer._columns(con, table)}:
+                    names_map |= {
+                        c: n for c, n in con.execute(f"SELECT ts_code, max({col}) FROM {table} GROUP BY 1").fetchall() if n
+                    }
+
+        done_box: dict = {}
+        err_box: dict = {}
+
+        def _capture(kind: str, payload: dict) -> None:
+            if kind == "done":
+                done_box.update(payload)
+            elif kind == "error":
+                err_box.update(payload)
+
+        with self.lock:
+            runner.work(
+                {
+                    "db": str(self.db_path),
+                    "src": primary_src,
+                    "start": val["min_date"] or "2021-01-04",
+                    "end": val["max_date"] or "2025-12-31",
+                    "cash": 500_000,
+                    "health": False,
+                    "names": names_map,
+                    "adj_mode": "hfq",
+                    "costs": {"commission_rate": 0.00025, "min_commission": 5.0, "slippage": 0.001},
+                    "slip_mode": "pct",
+                    "stamp_rate": 0.0005,
+                    "t_plus": True,
+                    "limit_check": True,
+                    "benchmark": "000300.SH",
+                },
+                _capture,
+            )
+        if not done_box:
+            raise Fail(500, f"内置示范回测预热异常：{err_box.get('text', '未知错误')}")
+
+        out = python_result({"src": primary_src, "title": primary_title, "sample": False}, done_box)
+        self._keep(out)
+        return {
+            "inspected": insp,
+            "validation": val,
+            "materialized": mat,
+            "script_name": "01_donchian_atr_breakout.py",
+            "result": out,
+        }
+
     # ---- 接口：自定义策略脚本工作区 & API 规范 ----
     def py_spec(self, q) -> dict:
         return {"spec": presets.API_SPEC}
@@ -1259,7 +1362,7 @@ GET = {"/api/state": App.state, "/api/job": App.get_job, "/api/table": App.previ
        "/api/py/result": App.py_result, "/api/py/bars": App.py_bars}
 POST = {"/api/inspect": App.inspect, "/api/upload/cancel": App.cancel_upload, "/api/import": App.do_import,
         "/api/pipeline/inspect": App.pipeline_inspect, "/api/pipeline/validate": App.pipeline_validate,
-        "/api/pipeline/materialize": App.pipeline_materialize,
+        "/api/pipeline/materialize": App.pipeline_materialize, "/api/demo/bootstrap": App.demo_bootstrap,
         "/api/scripts/save": App.save_script, "/api/scripts/delete": App.delete_script,
         "/api/table/export": App.export, "/api/table/reveal": App.reveal, "/api/table/delete": App.drop_table,
         "/api/key": App.save_key, "/api/key/forget": App.forget_key, "/api/sync": App.sync, "/api/backtest": App.backtest,
@@ -1378,11 +1481,13 @@ def default_dir() -> Path:
     return root / "zhishu-backtest"
 
 
-def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="python -m zsbt.server", description="启动本机界面")
+def main(argv: list[str] | None = None, *, auto_open: bool = False) -> None:
+    p = argparse.ArgumentParser(prog="aziquant" if auto_open else "python -m zsbt.server", description="启动知数回测 AziQuant Pro V2 本机工作台")
     p.add_argument("--port", type=int, default=8765, help="端口，被占用时自动换一个")
     p.add_argument("--data-dir", default=str(default_dir()), help="数据库和记录放在哪个文件夹")
     p.add_argument("--api-base", default=os.environ.get("ZSBT_API_BASE"), help="数据服务的地址，不写就不联网")
+    p.add_argument("--open", dest="open_browser", action="store_true", default=auto_open, help="启动后自动用本机浏览器打开工作台")
+    p.add_argument("--no-open", dest="open_browser", action="store_false", help="仅启动本机服务，不自动弹开浏览器")
     runner.utf8()
     a = p.parse_args(argv)
     app = App(a.data_dir, a.api_base)
@@ -1390,7 +1495,11 @@ def main(argv: list[str] | None = None) -> None:
         srv = make_server(app, a.port)
     except OSError:
         srv = make_server(app)
-    print(f"用浏览器打开：{url_of(app, srv)}\n按 Ctrl+C 退出", flush=True)
+    url = url_of(app, srv)
+    print(f"用浏览器打开：{url}\n按 Ctrl+C 退出", flush=True)
+    if a.open_browser:
+        import webbrowser
+        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -1399,6 +1508,11 @@ def main(argv: list[str] | None = None) -> None:
         if app.py:
             app.py["proc"].kill()
         srv.server_close()
+
+
+def quickstart(argv: list[str] | None = None) -> None:
+    """`aziquant` / `python -m zsbt` 一键启动入口：默认自动打开本机浏览器并呈现开箱全绿工作台。"""
+    main(argv, auto_open=True)
 
 
 if __name__ == "__main__":

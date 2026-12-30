@@ -1,10 +1,13 @@
-"""打包以后的自动检查：打开软件，像用户一样点一遍，每一步停下来等外面截图。平时不会运行。
+"""打包以后的自动检查：打开软件，像真实外部用户一样走完 Pro V2 全链路并截图核验。平时不会运行。
 
-由 packaging/check_app.py 用环境变量 ZSBT_SELFCHECK=结果文件夹 打开。用的是当场编出来的示例数据包。
+由 packaging/check_app.py 用环境变量 ZSBT_SELFCHECK=结果文件夹 打开。
+验证项：
+1. 开箱首屏自动完成 ODS -> HFQ 6 项绿灯校验与示范回测渲染（K 线 B/S + 买卖归因 + 交割单）；
+2. 切换至数据管道页核验 6 项 ALL CHECKS GREEN 与 HFQ 宽表就绪；
+3. 切换至策略工作台，将参数化模板一键转写为 Python 源码并双轨运行，核对净收益率严格一致且零前端报错。
 """
 from __future__ import annotations
 
-import base64
 import json
 import time
 from pathlib import Path
@@ -16,7 +19,7 @@ def run(window, out: Path) -> None:
 
     def js(code: str):
         got = window.run_js(f"JSON.stringify((() => {{ {code} }})() ?? null)")
-        while isinstance(got, str):  # 有的系统会多包一层引号
+        while isinstance(got, str):
             try:
                 got = json.loads(got)
             except ValueError:
@@ -32,14 +35,14 @@ def run(window, out: Path) -> None:
         raise TimeoutError(f"没等到：{what}。页面上写着：{js('return document.body.innerText.slice(0, 1500)')}")
 
     def click(text: str) -> None:
-        find = f"[...document.querySelectorAll('button, a')].find((b) => b.offsetParent && !b.disabled && b.innerText.trim().startsWith({json.dumps(text)}))"
+        find = f"[...document.querySelectorAll('button, a')].find((b) => b.offsetParent && !b.disabled && b.innerText.trim().includes({json.dumps(text)}))"
         wait(find, f"「{text}」按钮")
         js(f"{find}.click()")
 
     def shot(name: str) -> None:
         report["steps"].append({"name": name, "seconds": round(time.monotonic() - began, 1), "text": js("return document.querySelector('#main').innerText.slice(0, 600)")})
         (out / f"{name}.ready").touch()
-        end = time.monotonic() + 90  # Windows 第一次截图很慢
+        end = time.monotonic() + 90
         while not (out / f"{name}.done").exists() and time.monotonic() < end:
             time.sleep(0.1)
 
@@ -47,29 +50,33 @@ def run(window, out: Path) -> None:
     try:
         window.events.loaded.wait(60)
         js("window.__bad = []; addEventListener('error', (e) => __bad.push(e.message)); addEventListener('unhandledrejection', (e) => __bad.push(String(e.reason)))")
-        wait(has("选择文件"), "第一次打开的页面")
-        shot("1-打开")
-        from . import sample
-        data = base64.b64encode(sample.stock_pack(out / "包").read_bytes()).decode()
-        js(f"""const b = Uint8Array.from(atob("{data}"), (c) => c.charCodeAt(0)), d = new DataTransfer();
-            d.items.add(new File([b], '示例_A股日线.zip'));
-            document.querySelector('#drop').dispatchEvent(new DragEvent('drop', {{ dataTransfer: d, bubbles: true, cancelable: true }}))""")
-        click("数据好了，去搭规则")
-        shot("2-导入后搭规则")
-        click("开始回测")
-        wait("location.hash.startsWith('#/results') && " + has("总收益"), "填空的结果")
-        shot("3-填空的结果")
-        first = js("return document.querySelector('#main').innerText.match(/总收益\\s*([^\\s]+%)/)[1]")
-        click("改规则")
-        click("变成 Python 代码")
-        wait("document.querySelector('#code')", "代码框")
-        click("开始回测")  # 会另开一个进程
-        wait("location.hash.startsWith('#/results') && " + has("写 Python"), "写 Python 的结果")
-        wait(has("能检查的"), "写 Python 的体检", 180)
-        shot("4-写Python的结果")
-        second = js("return document.querySelector('#main').innerText.match(/总收益\\s*([^\\s]+%)/)[1]")
+        wait("location.hash.startsWith('#/results') && " + has("NET RETURN") + " && " + has("买入信号归因"), "开箱全景回测工作台")
+        shot("1-开箱全景工作台")
+
+        js("location.hash = '#/data'")
+        wait("location.hash.startsWith('#/data') && " + has("ALL CHECKS GREEN") + " && " + has("daily_hfq"), "ODS至HFQ数据管道全绿")
+        shot("2-ODS数据管道全绿")
+
+        js("location.hash = '#/rules'")
+        wait("location.hash.startsWith('#/rules') && " + has("策略研发与回测主控工作台"), "策略工作台")
+        click("参数化因子模板")
+        wait(has("转写为 Python 源码"), "参数化模板面板")
+        click("运行回测")
+        wait("location.hash.startsWith('#/results') && " + has("双均线交叉"), "模板回测结果")
+        shot("3-模板回测结果")
+        first = js("return document.querySelector('.qm-val').innerText.trim()")
+
+        click("编辑策略")
+        wait("location.hash.startsWith('#/rules') && " + has("转写为 Python 源码"), "返回模板页")
+        click("转写为 Python 源码")
+        wait("!!document.querySelector('#code')", "Python 代码编辑器")
+        click("运行回测")
+        wait("location.hash.startsWith('#/results') && " + has("双均线交叉") + " && document.querySelectorAll('.bs-pin').length > 0", "Python 回测结果", 120)
+        shot("4-Python双轨结果")
+        second = js("return document.querySelector('.qm-val').innerText.trim()")
+
         report.update(fill=first, python=second, errors=js("return window.__bad"), version=js("return document.querySelector('#version').innerText"))
-        report["ok"] = first == second and not report["errors"]
+        report["ok"] = bool(first and first == second and not report["errors"])
     except Exception as e:
         report["error"] = f"{type(e).__name__}: {e}"
         shot("出错")

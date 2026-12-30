@@ -310,6 +310,7 @@
     setHead(
       '本地数据管道 (ODS → HFQ)',
       '直连本地 ODS Parquet 目录 · 字段契约映射 · DuckDB 后复权与涨跌停状态派生',
+      (S.result ? '<a class="btn ok" href="#/results">' + ic('chart') + '查看 HFQ 回测报告</a>' : '') +
       '<button class="btn" type="button" data-act="ods-demo">' + ic('folder') + '加载内置 ODS Parquet 示例源</button>' +
       '<button class="btn" type="button" data-act="pick">' + ic('upload') + '导入单文件 / ZIP</button>' +
       '<a class="btn primary" href="#/rules">策略工作台 ' + ic('arrow') + '</a>',
@@ -2086,7 +2087,18 @@
       '<span class="tag ' + ((r.adj_mode || 'hfq') === 'raw' ? 'outline' : 'ok') + '">' + ((r.adj_mode || 'hfq') === 'raw' ? 'RAW' : 'HFQ') + '</span>'
     );
 
-    const parts = [renderQuantMetricsMatrix(X)];
+    const pipeBanner = (S.pipe && S.pipe.validation && S.pipe.validation.passed)
+      ? '<div class="panel" style="margin-bottom:10px;padding:8px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">' +
+            '<span class="tag ok">' + ic('check') + 'ODS → HFQ 管道 6/6 校验全绿</span>' +
+            '<span class="mono muted">ods_stock_daily.parquet + adj_factor.parquet</span>' +
+            '<span class="muted">· 有效 ' + nf0.format(S.pipe.validation.rows_total) + ' 行 · 复权覆盖 ' + (S.pipe.validation.adj_factor_coverage * 100).toFixed(2) + '% (' + S.pipe.validation.ex_rights_events + ' 次除权)</span>' +
+          '</div>' +
+          '<a class="btn sm" href="#/data">' + ic('data') + '查看 6 项管道校验详情</a>' +
+        '</div>'
+      : '';
+
+    const parts = [pipeBanner, renderQuantMetricsMatrix(X)];
     if (S.resTab === 'all' || S.resTab === 'kline') parts.push(renderChartTerminal(X));
     if (S.resTab === 'all' || S.resTab === 'attr') parts.push(renderAttributionPanel(X));
     if (S.resTab === 'all' || S.resTab === 'ledger') parts.push(renderLedgerAndHealthPanel(X));
@@ -2710,10 +2722,47 @@
 
   // ---------- 启动引导 ----------
   async function boot() {
+    const initialHash = location.hash;
     try {
       S.app = await call('/api/state');
       S.error = null;
       $('#version').textContent = 'v' + S.app.version;
+      if (!S.app.tables.length) {
+        // 全新空工作区首次打开：30 秒开箱即跑，自动完成内置 <2MB ODS Parquet 6 项绿灯校验、HFQ 落盘与示范回测预热
+        try {
+          const demo = await call('/api/demo/bootstrap', {});
+          S.pipe.path = demo.inspected.path;
+          S.pipe.inspected = demo.inspected;
+          S.pipe.mapping = Object.assign({}, demo.inspected.mapping);
+          S.pipe.validation = demo.validation;
+          S.pipe.materialized = demo.materialized;
+          S.app = await call('/api/state');
+          S.cfg.sample = false;
+          S.cfg.code = '300750.SZ';
+          S.cfg.benchmark = '000300.SH';
+          if (demo.validation.min_date && demo.validation.max_date) {
+            S.cfg.start = demo.validation.min_date;
+            S.cfg.end = demo.validation.max_date;
+          }
+          if (demo.result) {
+            S.result = demo.result;
+            S.activeCode = demo.result.primary_code || demo.result.rule.code || '300750.SZ';
+            S.codeBarsCache = {};
+            if (S.activeCode && demo.result.bars && demo.result.bars.length) {
+              S.codeBarsCache[S.activeCode] = {
+                bars: demo.result.bars,
+                raw_bars: demo.result.raw_bars || demo.result.bars,
+                factors: demo.result.factors || [],
+              };
+            }
+            if (!initialHash) {
+              history.replaceState(null, '', location.pathname + '#/results');
+            }
+          }
+        } catch (demoErr) {
+          // 降级为普通空载页，不阻塞主界面
+        }
+      }
       if (hasOwnDaily()) S.cfg.sample = false;
       if (S.app.pipeline_sources && S.app.pipeline_sources.length && !S.pipe.path) {
         S.pipe.path = S.app.pipeline_sources[0].path;
@@ -2721,6 +2770,7 @@
     } catch (e) {
       S.error = e.message;
     }
+    if (!location.hash) history.replaceState(null, '', location.pathname + '#/data');
     render();
     if (S.app && S.app.job) {
       const job = await followJob(S.app.job);
@@ -2730,6 +2780,5 @@
   }
 
   applyThemeBtn();
-  if (!location.hash) history.replaceState(null, '', location.pathname + '#/data');
   boot();
 })();

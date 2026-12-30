@@ -1,13 +1,19 @@
 [project]
 name = "zsbt"
 dynamic = ["version"]
-description = "给不写代码的人用的 A 股日线回测核心库：导入数据包、按 A 股规则回测、独立核对、回测体检"
+description = "AziQuant Pro (知数回测)：100% 离线本地 DuckDB ODS→HFQ 量化数据管道与 A 股策略回测工作台"
+readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = ["duckdb==1.5.6", "keyring==25.7.0", "numpy>=1.26,<3", "pandas>=2.2,<3"]
 
+[project.scripts]
+aziquant = "zsbt.server:quickstart"
+zsbt = "zsbt.server:main"
+
 [project.optional-dependencies]
 dev = ["pytest"]
+gui = ["pywebview==6.2.1"]
 app = ["pywebview==6.2.1", "pyinstaller==6.22.3"]
 
 [build-system]
@@ -21,7 +27,7 @@ packages = ["zsbt"]
 version = {attr = "zsbt.__version__"}
 
 [tool.setuptools.package-data]
-zsbt = ["ui/*", "examples/*.py"]
+zsbt = ["ui/*", "examples/*.py", "demo/ods_parquet/*", "demo/strategies/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

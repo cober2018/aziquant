@@ -9,7 +9,7 @@ WIN = sys.platform == "win32"
 SKIP = {"tkinter", "turtle", "turtledemo", "idlelib", "test", "lib2to3", "ensurepip", "venv", "distutils", "antigravity", "this", "pydoc_data"}
 std = [m for m in sys.stdlib_module_names if m not in SKIP and not m.startswith("_")]
 
-a = Analysis(["zsbt/app.py"], pathex=["."], datas=[("zsbt/ui", "zsbt/ui"), ("zsbt/examples", "zsbt/examples"), ("LICENSE", ".")],
+a = Analysis(["zsbt/app.py"], pathex=["."], datas=[("zsbt/ui", "zsbt/ui"), ("zsbt/examples", "zsbt/examples"), ("zsbt/demo", "zsbt/demo"), ("LICENSE", "."), ("NOTICE", ".")],
              hiddenimports=std,
              excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6", "matplotlib", "IPython", "pytest", "setuptools", "pip"])
 pyz = PYZ(a.pure)

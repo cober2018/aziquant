@@ -1,0 +1,33 @@
+AziQuant Pro (知数回测)
+Copyright 2026 AziQuant / DreamOtech Contributors
+
+This product is licensed under the Apache License, Version 2.0 (the "License").
+You may obtain a copy of the License in the LICENSE file at the root of this
+distribution or at http://www.apache.org/licenses/LICENSE-2.0.
+
+================================================================================
+Third-Party Open-Source Software Notices (0 GPL Runtime / Copyleft Infection)
+================================================================================
+
+AziQuant Pro's runtime engine and desktop workbench depend exclusively on
+permissive open-source libraries compatible with Apache-2.0:
+
+1. DuckDB (`duckdb==1.5.6`) — MIT License
+   Copyright (c) 2018-2026 Stichting DuckDB Foundation
+2. NumPy (`numpy>=1.26,<3`) — BSD-3-Clause License
+   Copyright (c) 2005-2026 NumPy Developers
+3. pandas (`pandas>=2.2,<3`) — BSD-3-Clause License
+   Copyright (c) 2008-2011 AQR Capital Management, LLC, Lambda Foundry, Inc.
+   and PyData Development Team
+4. keyring (`keyring==25.7.0`) — MIT License
+   Copyright (c) Jason R. Coombs & Kang Zhang
+5. pywebview (`pywebview==6.2.1`, optional desktop GUI shell) — BSD-3-Clause License
+   Copyright (c) 2014-2026 Roman Sirokov and contributors
+
+Build-Time Packaging Tools Only (Not Imported by AziQuant Source Code):
+- PyInstaller (`pyinstaller==6.22.3`, optional build extra) — Licensed under
+  GPLv2-or-later WITH the PyInstaller Bootloader Exception, which explicitly
+  permits bundling and distributing Apache-2.0 applications without copyleft
+  obligations on the bundled application.
+- pyinstaller-hooks-contrib — Dual-licensed (Apache-2.0 OR GPLv2); elected under
+  Apache License, Version 2.0.

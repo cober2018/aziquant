@@ -111,9 +111,12 @@ def _auto_map(columns: list[str], has_adj_table: bool) -> dict[str, str]:
 
 
 def build_demo_ods_dir(base_dir: Path) -> Path:
-    """在本地目录生成一套标准 ODS Parquet 数据源（含日线、独立 adj_factor、指数基准与交易日历），用于开箱体验管道。"""
+    """优先直接返回仓库/安装包内置的合规迷你 ODS Parquet 数据源（<200 KB，含独立 adj_factor.parquet）；若缺失则在本地动态生成。"""
+    bundled = Path(__file__).resolve().parent / "demo" / "ods_parquet"
+    if (bundled / "ods_stock_daily.parquet").exists() and (bundled / "adj_factor.parquet").exists():
+        return bundled
     ods_dir = base_dir / "ods_parquet_demo"
-    if (ods_dir / "ods_stock_daily.parquet").exists() and (ods_dir / "ods_adj_factor.parquet").exists():
+    if (ods_dir / "ods_stock_daily.parquet").exists() and (ods_dir / "adj_factor.parquet").exists():
         return ods_dir
     ods_dir.mkdir(parents=True, exist_ok=True)
     cal = sample.calendar()
@@ -128,14 +131,14 @@ def build_demo_ods_dir(base_dir: Path) -> Path:
     try:
         con.execute(f"CREATE TABLE t_daily ({sample.DAILY_COLS})")
         con.executemany("INSERT INTO t_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", daily_rows)
-        # 模拟真实底层 ODS：原始日线不含后复权价，复权因子拆在独立 ods_adj_factor.parquet
+        # 模拟真实底层 ODS：原始日线不含后复权价，复权因子拆在独立 adj_factor.parquet
         con.execute(
             f"COPY (SELECT ts_code, trade_date, open, high, low, close, pre_close, vol, amount FROM t_daily) "
             f"TO '{ods_dir / 'ods_stock_daily.parquet'}' (FORMAT PARQUET)"
         )
         con.execute(f"CREATE TABLE t_adj ({sample.ADJ_COLS})")
         con.executemany("INSERT INTO t_adj VALUES (?, ?, ?)", adj_rows)
-        con.execute(f"COPY t_adj TO '{ods_dir / 'ods_adj_factor.parquet'}' (FORMAT PARQUET)")
+        con.execute(f"COPY t_adj TO '{ods_dir / 'adj_factor.parquet'}' (FORMAT PARQUET)")
 
         if susp_rows:
             con.execute(f"CREATE TABLE t_susp ({sample.SUSP_COLS})")
