@@ -437,6 +437,8 @@ class Runner(Engine):
     def __init__(self, con, src: str, start: date, end: date, cash: float = 1_000_000.0,
                  costs: dict[str, rules.Costs] | None = None, panel: Panel | None = None,
                  params: dict | None = None, scale: float = 1.0, delist_zero: bool = False,
+                 adj_mode: str = "hfq", limit_check: bool = True, t_plus_override: bool | None = None,
+                 default_benchmark: str | None = None,
                  on_step: Callable[[int, int, date], bool | None] | None = None,
                  on_log: Callable[[date, str, str], None] | None = None):
         issues = lint.check(src)
@@ -444,9 +446,11 @@ class Runner(Engine):
         if stop:
             raise ScriptError(stop[0].text, stop[0].line)
         texts, biggest = lint.literals(src)
-        self.panel = panel or Panel(con, start, end, max(WARMUP, int(biggest * 1.2 * 1.6) + 30))
+        self.adj_mode = adj_mode
+        self.default_benchmark = default_benchmark
+        self.panel = panel or Panel(con, start, end, max(WARMUP, int(biggest * 1.2 * 1.6) + 30), adj_mode=adj_mode)
         super().__init__(PanelMarket(self.panel), SimpleNamespace(params=dict(params or {})), cash=cash, costs=costs,
-                         start=start, end=end)
+                         start=start, end=end, limit_check=limit_check, t_plus_override=t_plus_override)
         self.src, self.scale, self.delist_zero = src, scale, delist_zero
         self.on_step, self.on_log = on_step, on_log
         self.jq = bool(re.search(r"\.XSH[GE]\b", src))
@@ -841,7 +845,7 @@ class Runner(Engine):
             c = replace(c, slippage=slip.value / 2)
         return replace(c, scale=c.scale * self.scale)
 
-    def _order(self, how: str, security, x, style=None, side="long", pindex=0, close_today=False):
+    def _order(self, how: str, security, x, style=None, side="long", pindex=0, close_today=False, tag: str = "", reason: str = ""):
         if side != "long":
             raise ScriptError("这一版只支持买入和卖出，不支持做空")
         if pindex != 0:
@@ -857,13 +861,15 @@ class Runner(Engine):
             self.write("warn", f"{self.name_of(code)} 是收盘后下的单，不会成交")
             return None
         line = _line()
+        tag_s = str(tag or "").strip()
+        reason_s = str(reason or tag or "").strip()
         if self.phase == "before":
             o = Order(self, code, x if how in ("order", "target") else 0)
-            self.queue.append((o, how, code, x, line))
+            self.queue.append((o, how, code, x, line, tag_s, reason_s))
             return o
-        return self._deal(how, code, float(x), line)
+        return self._deal(how, code, float(x), line, tag=tag_s, reason=reason_s)
 
-    def _deal(self, how, code, x, line, o: Order | None = None):
+    def _deal(self, how, code, x, line, o: Order | None = None, tag: str = "", reason: str = ""):
         b, spec = self.market.tradable(code, self.today), self.market.specs[code]
         lot = spec.lot
         p = self.pos.get(code)
@@ -901,7 +907,9 @@ class Runner(Engine):
             side, args = "buy", {"value": value, "qty": None if qty == math.inf else qty}
         o = o or Order(self, code, 0)
         self._selling = side == "sell"
-        tr = self._fill(self.today, engine.Order(code, side, self.today, f"脚本第 {line} 行", **args))
+        final_reason = reason or tag or f"脚本第 {line} 行"
+        final_tag = tag or engine._derive_tag(final_reason)
+        tr = self._fill(self.today, engine.Order(code, side, self.today, final_reason, tag=final_tag, line=line, **args))
         if tr.status == "rejected" and tr.note.startswith("停牌") and not self._alive(code, self.today):
             tr.note = "还没上市，不能买卖" if self.today < self._listed(code) else "已经退市，不能买卖"
         self.trades.append(tr)
@@ -960,11 +968,11 @@ class Runner(Engine):
 
     # ---- 运行 ----
     def _names(self) -> dict:
-        def named(first, how):  # 参数名要和常见写法一致
-            def f(security, style=None, side="long", pindex=0, close_today=False, **k):
+        def named(first, how):  # 参数名要和常见写法一致，同时支持 tag / reason 归因标签
+            def f(security, style=None, side="long", pindex=0, close_today=False, tag="", reason="", **k):
                 if len(k) != 1 or first not in k:
                     raise ScriptError(f"下单要写股票和{'股数' if first == 'amount' else '金额'}")
-                return self._order(how, security, k[first], style, side, pindex, close_today)
+                return self._order(how, security, k[first], style, side, pindex, close_today, tag=tag, reason=reason)
             return lambda security, *a, **k: f(security, **k) if not a else self._order(how, security, *a, **k)
 
         def absent(text):
@@ -1070,8 +1078,10 @@ class Runner(Engine):
                 ns[k] = v
             if "initialize" in ns:
                 self._call(ns["initialize"], self.context)
+            if self.benchmark is None and self.default_benchmark and self.default_benchmark != "hold":
+                self.benchmark = self.norm(self.default_benchmark, None)
             rank = {"monthly": 0, "weekly": 1, "daily": 2}
-            extra = {"before": [("before_trading_start", 1)], "open": [("handle_data", 2)], "after": [("after_trading_end", 1)]}
+            extra = {"before": [("before_trading_start", 1)], "open": [("on_bar", 2), ("handle_data", 2)], "after": [("after_trading_end", 1)]}
             for k, t in enumerate(self.times):
                 self.today, self.i, self.orders = t, self.panel.day_ix[t], []
                 self._corporate(t)
@@ -1080,8 +1090,8 @@ class Runner(Engine):
                     self.phase = ph
                     if ph == "open":
                         waiting, self.queue = self.queue, []
-                        for o, how, c, x, line in waiting:
-                            self._deal(how, c, float(x), line, o)
+                        for o, how, c, x, line, tag_s, reason_s in waiting:
+                            self._deal(how, c, float(x), line, o, tag=tag_s, reason=reason_s)
                     for kind, f, nth, at, force in sorted(self.timers, key=lambda x: rank[x[0]]):
                         if at == ph and self._due(kind, nth, force):
                             self._call(f, self.context)

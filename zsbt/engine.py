@@ -83,6 +83,8 @@ class Order:
     reason: str
     value: float | None = None  # 开仓最多用多少钱（期货是名义金额）；None 表示能用的全部
     qty: float | None = None  # 平仓或减仓的数量；None 表示全部
+    tag: str = ""  # 买卖归因短标签
+    line: int = 0  # 触发下单的脚本行号
 
 
 @dataclass
@@ -101,6 +103,9 @@ class Trade:
     action: str = ""  # 开多 / 加多 / 卖出 / 开空 / 平空 / 除权 / 换月
     note: str = ""  # 没成交的原因，或调整说明
     need_cash: float = 0.0  # 因为钱不够没成交时，本金大约要多少才够一手
+    tag: str = ""  # 买卖归因分类标签
+    line: int = 0  # 脚本行号
+    ref_price: float = 0.0  # 未加滑点的基准成交价（开盘价或收盘价）
 
 
 @dataclass
@@ -162,13 +167,25 @@ class Context:
     def trading_now(self, code: str) -> bool:
         return self._e.market.tradable(code, self.now) is not None
 
-    def buy(self, code: str, reason: str, value: float | None = None, qty: float | None = None) -> None:
+    def buy(self, code: str, reason: str, value: float | None = None, qty: float | None = None, tag: str = "") -> None:
         """做多开仓或加仓；有空单时是平空。"""
-        self._e.pending.append(Order(code, "buy", self.now, reason, value=value, qty=qty))
+        self._e.pending.append(Order(code, "buy", self.now, reason, value=value, qty=qty, tag=tag or _derive_tag(reason)))
 
-    def sell(self, code: str, reason: str, qty: float | None = None, value: float | None = None) -> None:
+    def sell(self, code: str, reason: str, qty: float | None = None, value: float | None = None, tag: str = "") -> None:
         """有多单时是卖出；没有多单且品种能做空时是开空。"""
-        self._e.pending.append(Order(code, "sell", self.now, reason, value=value, qty=qty))
+        self._e.pending.append(Order(code, "sell", self.now, reason, value=value, qty=qty, tag=tag or _derive_tag(reason)))
+
+
+def _derive_tag(reason: str) -> str:
+    s = (reason or "").strip()
+    if not s:
+        return "信号触发"
+    for sep in ("：", ":", "｜", "|", "，", ","):
+        if sep in s:
+            head = s.split(sep, 1)[0].strip()
+            if 2 <= len(head) <= 24:
+                return head
+    return s[:24]
 
 
 class Strategy:
@@ -187,10 +204,14 @@ class Strategy:
 class Engine:
     def __init__(self, market: Market, strategy: Strategy, cash: float | None = None,
                  costs: Costs | dict[str, Costs] | None = None,
-                 start: T | None = None, end: T | None = None, lots: int = rules.DEFAULT_LOTS):
+                 start: T | None = None, end: T | None = None, lots: int = rules.DEFAULT_LOTS,
+                 exec_mode: str = "next_open", limit_check: bool = True, t_plus_override: bool | None = None):
         self.market = market
         self.strategy = strategy
         self.costs = costs
+        self.exec_mode = exec_mode
+        self.limit_check = limit_check
+        self.t_plus_override = t_plus_override
         if cash is None:
             cash = max(rules.default_cash(s) for s in market.specs.values())
         self.lots = lots
@@ -261,28 +282,33 @@ class Engine:
             p.factor, p.offset, p.contract = b.factor, b.offset, b.contract
 
     # ---- 成交 ----
-    def _fill(self, t: T, o: Order) -> Trade:
+    def _fill(self, t: T, o: Order, at_close: bool = False) -> Trade:
         spec = self.market.specs[o.code]
         c = self._costs(spec)
-        tr = Trade(t, o.code, o.side, "rejected", o.reason, o.signal_t)
+        tag = o.tag or _derive_tag(o.reason)
+        tr = Trade(t, o.code, o.side, "rejected", o.reason, o.signal_t, tag=tag, line=o.line)
         b = self.market.tradable(o.code, t)
         if b is None:
             tr.note = "停牌，当天作废"
             return tr
+        base_px = b.close if at_close else b.open
+        tr.ref_price = base_px
         if b.no_trade:
-            tr.price, tr.note = b.open, "这一分钟没有人成交，没买卖到"
+            tr.price, tr.note = base_px, "这一分钟没有人成交，没买卖到"
             return tr
-        if o.side == "buy" and b.up_limit is not None and b.open >= b.up_limit - EPS:
-            tr.price, tr.note = b.open, "开盘在涨停价，买不进"
-            return tr
-        if o.side == "sell" and b.down_limit is not None and b.open <= b.down_limit + EPS:
-            tr.price, tr.note = b.open, "开盘在跌停价，卖不出"
-            return tr
-        px = rules.slipped(spec, c, b.open, o.side)
-        if b.up_limit is not None:
-            px = min(px, b.up_limit)
-        if b.down_limit is not None:
-            px = max(px, b.down_limit)
+        if self.limit_check:
+            if o.side == "buy" and b.up_limit is not None and base_px >= b.up_limit - EPS:
+                tr.price, tr.note = base_px, "开盘在涨停价，买不进" if not at_close else "收盘在涨停价，买不进"
+                return tr
+            if o.side == "sell" and b.down_limit is not None and base_px <= b.down_limit + EPS:
+                tr.price, tr.note = base_px, "开盘在跌停价，卖不出" if not at_close else "收盘在跌停价，卖不出"
+                return tr
+        px = rules.slipped(spec, c, base_px, o.side)
+        if self.limit_check:
+            if b.up_limit is not None:
+                px = min(px, b.up_limit)
+            if b.down_limit is not None:
+                px = max(px, b.down_limit)
         tr.price = px
         p = self.pos.setdefault(o.code, Position())
         closing = (o.side == "sell" and p.qty > EPS) or (o.side == "buy" and p.qty < -EPS)
@@ -296,7 +322,8 @@ class Engine:
     def _close(self, t, o, tr, spec, c, p, px) -> Trade:
         held = abs(p.qty)
         sellable = held
-        if o.side == "sell" and spec.t_plus == 1 and p.bought_day == day_of(t):
+        t_plus_active = (1 if self.t_plus_override else 0) if (self.t_plus_override is not None and spec.kind in ("stock", "etf", "index")) else spec.t_plus
+        if o.side == "sell" and t_plus_active == 1 and p.bought_day == day_of(t):
             sellable = held - p.bought_qty
         want = held if o.qty is None else min(o.qty, held)
         n = want if want >= held - EPS else spec.fit(want)
@@ -368,7 +395,7 @@ class Engine:
         tr.status, tr.qty, tr.amount = "filled", n, amt
         return tr
 
-    def _execute(self, t: T) -> None:
+    def _execute(self, t: T, at_close: bool = False) -> None:
         orders, self.pending = self.pending, []
         # 先平仓后开仓，平仓回来的钱这根 K 线就能用。
         def closing(o: Order) -> bool:
@@ -376,7 +403,7 @@ class Engine:
             return q is not None and ((o.side == "sell" and q.qty > EPS) or (o.side == "buy" and q.qty < -EPS))
 
         for o in [o for o in orders if closing(o)] + [o for o in orders if not closing(o)]:
-            tr = self._fill(t, o)
+            tr = self._fill(t, o, at_close=at_close)
             self.trades.append(tr)
             if tr.status == "filled":
                 self.strategy.on_fill(tr)
@@ -386,12 +413,14 @@ class Engine:
         self.strategy.on_start(Context(self, self.times[0]))
         for t in self.times:
             self._corporate(t)
-            self._execute(t)
+            self._execute(t, at_close=False)
             self.strategy.on_bar(Context(self, t))
+            if self.exec_mode == "same_close" and self.pending:
+                self._execute(t, at_close=True)
             self.equity.append((t, self._value(t)[0]))
         for o in self.pending:  # 最后一根 K 线收盘后下的单没有下一根可以成交
             self.trades.append(Trade(self.times[-1], o.code, o.side, "expired", o.reason, o.signal_t,
-                                     note="回测到此结束，这个信号没有机会成交"))
+                                     note="回测到此结束，这个信号没有机会成交", tag=o.tag or _derive_tag(o.reason), line=o.line))
         self.pending = []
         return Result(self.trades, self.equity, self.cash0, self.times[0], self.times[-1],
                       dict(getattr(self.strategy, "params", {})))

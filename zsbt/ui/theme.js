@@ -1,4 +1,9 @@
-// 先定主题，避免闪一下：存过的选择优先，否则跟随系统
+// 默认启用 Obsidian Slate 深色量化终端主题，支持一键切换清爽浅色主题
 (function () {
-  try { var t = localStorage.getItem('zs-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+  var d = 'dark';
+  try {
+    var saved = localStorage.getItem('zs-theme');
+    if (saved === 'light' || saved === 'dark') d = saved;
+  } catch (e) {}
+  document.documentElement.dataset.theme = d;
 })();

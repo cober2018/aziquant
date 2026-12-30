@@ -3,16 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f7f8fa" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1318" media="(prefers-color-scheme: dark)">
-<title>知数回测</title>
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#090d14">
+<title>知数回测 · AziQuant Pro</title>
 <script src="theme.js"></script>
 <link rel="stylesheet" href="app.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%231f56c3'/%3E%3Cpath d='M6 6v12h12M8.5 14l3-3 2 2 4-5' fill='none' stroke='%23fff' stroke-width='1.8'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%232563eb'/%3E%3Cpath d='M5 17V7m0 10h14M8 14l3-3.5 2.5 2.5 4.5-5.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 </head>
 <body>
-<a class="skip" href="#main">跳到主要内容</a>
+<a class="skip" href="#main">跳至工作区</a>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
@@ -44,22 +43,36 @@
     <symbol id="i-share" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M20.5 15.5l-4.5-4.5-5.5 5.5-2.5-2.5-4.5 4.5"/></symbol>
     <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5L4.5 13.5h6.5L10 21.5l9.5-11h-6.5z"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><polygon points="7,5 19,12 7,19" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v17H6.5A2.5 2.5 0 0 0 4 22.5z"/><path d="M6.5 17H19"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="M3 12.5l9 5 9-5M3 17l9 5 9-5"/></symbol>
   </defs>
 </svg>
 
 <div class="app">
-  <aside class="side" aria-label="主导航">
+  <aside class="side" aria-label="终端主导航">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#i-chart"/></svg></span>
-      <span class="brand-name" translate="no">知数回测</span>
+      <div class="brand-txt">
+        <span class="brand-name" translate="no">知数回测</span>
+        <span class="brand-sub" translate="no">AZIQUANT PRO</span>
+      </div>
     </div>
-    <nav class="nav" id="nav" aria-label="四个步骤"></nav>
+    <nav class="nav" id="nav" aria-label="工作区导航"></nav>
     <div class="side-foot">
-      <button class="btn ghost" id="gloss-btn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>名词和快捷键</span></button>
-      <button class="btn ghost" id="theme-btn" type="button" aria-label="切换深色和浅色">
-        <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg><span>深色</span>
+      <button class="btn ghost side-btn" id="gloss-btn" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>指标口径与快捷键</span>
       </button>
-      <p class="side-note">Apache-2.0 开源免费 · 纯本地零上传<br><span id="version"></span></p>
+      <button class="btn ghost side-btn" id="theme-btn" type="button" aria-label="切换明暗主题">
+        <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg><span>浅色主题</span>
+      </button>
+      <div class="side-meta">
+        <span class="engine-dot" aria-hidden="true"></span>
+        <span translate="no">DuckDB Local</span> · <span id="version"></span>
+      </div>
     </div>
   </aside>
 
@@ -69,8 +82,8 @@
   </main>
 
   <footer class="statusbar">
-    <span id="status-left"></span>
-    <strong>仅供学习研究，不构成投资建议。</strong>
+    <span id="status-left" class="num"></span>
+    <span class="status-right"><span translate="no">APACHE-2.0 · OFFLINE ENGINE</span> · 仅供量化投研，不构成投资建议</span>
   </footer>
 </div>
 
@@ -78,87 +91,73 @@
 
 <dialog id="dlg-terms" aria-labelledby="terms-title">
   <form method="dialog">
-    <div class="dlg-h"><h2 id="terms-title">用数据前，请先看一下数据条款</h2></div>
+    <div class="dlg-h"><h2 id="terms-title">数据服务授权协议</h2></div>
     <div class="dlg-b">
-      <p class="small muted">条款版本 <span id="terms-ver"></span>。下面是要点，全文还没有放进这个版本，请先在你拿到 Key 的地方看过全文，再点同意。</p>
-      <div class="terms" tabindex="0" aria-label="数据条款要点">
+      <p class="small muted">协议版本 <span id="terms-ver"></span>。确认后 API Key 将存入本机系统凭据库。</p>
+      <div class="terms" tabindex="0" aria-label="数据服务条款">
         <ol>
-          <li>数据只给你自己学习研究用，不要转发、分享或出售。</li>
-          <li>数据可能有错漏或延迟。发现问题，软件会在数据页写清楚缺了哪几天。</li>
-          <li>Key 只保存在这台电脑的系统钥匙串里。不要把 Key 发给别人。</li>
-          <li>用这些数据做出的任何决定，由你自己负责。</li>
+          <li>授权行情数据仅限本机量化投研使用，严禁转售或公开分发。</li>
+          <li>历史复权与停复牌记录以交易所披露为准，缺失区间将在数据管道检验报告中列明。</li>
+          <li>API Key 仅保存于操作系统加密钥匙串，不写入明文配置文件。</li>
+          <li>回测绩效不代表未来实盘收益，交易决策风险自担。</li>
         </ol>
       </div>
-      <label class="check"><input type="checkbox" id="terms-ok" name="terms-ok"> 我看过条款全文了，同意</label>
+      <label class="check"><input type="checkbox" id="terms-ok" name="terms-ok"> 已审阅并同意上述数据服务条款</label>
     </div>
     <div class="dlg-f">
-      <button class="btn" value="cancel" type="submit">先不用</button>
-      <button class="btn primary" id="terms-go" value="ok" type="submit" disabled>同意，开始使用</button>
+      <button class="btn" value="cancel" type="submit">取消</button>
+      <button class="btn primary" id="terms-go" value="ok" type="submit" disabled>确认授权</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="dlg-gloss" class="gloss" aria-labelledby="gloss-title">
   <form method="dialog">
-    <div class="dlg-h"><h2 id="gloss-title">名词和快捷键</h2></div>
+    <div class="dlg-h"><h2 id="gloss-title">量化指标口径与终端快捷键</h2></div>
     <div class="dlg-b">
       <dl>
-        <dt>回测</dt><dd>用过去的数据，看一条规则当时如果照做会怎样。</dd>
-        <dt>体检</dt><dd>跑完回测后自动做的五项检查，看这个结果有多可靠，比如改一点参数、换一段时间还在不在。</dd>
-        <dt>标的</dt><dd>要买卖的那一只，比如一只股票、一只 ETF。</dd>
-        <dt>均线</dt><dd>最近几天收盘价的平均。「5 日均线」就是最近 5 天的平均价。</dd>
-        <dt>平均每年（年化）</dt><dd>如果每年都按同样的速度涨跌，平均一年是多少。</dd>
-        <dt>从高点回落</dt><dd>资金从之前最多的时候往下少了多少。数字越大，中途亏得越多。</dd>
-        <dt>一手</dt><dd>股票和 ETF 最少买 100 股，叫一手；可转债一手是 10 张。</dd>
-        <dt>佣金</dt><dd>每次买卖交给券商的钱，按成交金额算，有最低收费。</dd>
-        <dt>印花税</dt><dd>卖出股票时按国家规定交的税。</dd>
-        <dt>滑点</dt><dd>真实成交价常比看到的价格差一点。买按高一点算，卖按低一点算。</dd>
-        <dt>涨停</dt><dd>一天里涨到了规定的上限。开盘就涨停时，通常排队买不到。</dd>
-        <dt>停牌</dt><dd>这只暂时不能交易，几天后复牌。</dd>
-        <dt>ETF</dt><dd>像股票一样在交易所买卖的基金。</dd>
-        <dt>可转债</dt><dd>一种债券，以后可以换成公司的股票。</dd>
-        <dt>股指期货</dt><dd>按指数点位买卖的合约，可以做多（涨了赚），也可以做空（跌了赚）。</dd>
-        <dt>合约乘数</dt><dd>期货价格每变 1 点，1 手赚或亏多少元。</dd>
-        <dt>保证金</dt><dd>做期货时先交的一部分钱，只占合约价值的一小部分，所以涨跌的影响会放大。</dd>
-        <dt>主力连续合约</dt><dd>每段时间交易最多的那个期货合约，按时间接成一条连续的价格。</dd>
-        <dt>两融</dt><dd>借钱买股票（融资）和借股票卖出（融券）。</dd>
+        <dt>后复权 (HFQ)</dt><dd><code>HFQ_Price = Raw_Price × adj_factor</code>。固定上市首日基准向后累乘除权除息因子，历史价格序列不随未来分红漂移，杜绝前复权历史重绘。</dd>
+        <dt>Alpha / Beta</dt><dd>基于回测区间收益率序列对所选基准回归计算：<code>Alpha = CAGR − Beta × Bench_CAGR</code>。</dd>
+        <dt>Sharpe / Sortino</dt><dd>年化超额收益除以年化总波动率（Sharpe）或年化下行半方差波动率（Sortino）。</dd>
+        <dt>Payoff / PF</dt><dd>盈亏比（Payoff）= 平均盈利笔均额 ÷ 平均亏损笔均额；获利因子（Profit Factor）= 总毛利 ÷ 总毛损。</dd>
+        <dt>Friction Drag</dt><dd>双边佣金、卖出印花税及成交价差滑点合计占初始资金比率。</dd>
+        <dt>买卖归因契约</dt><dd>策略下单传入 <code>tag</code> 与 <code>reason</code>，按 FIFO 配对开平仓回合，精确核算各信号的胜率、盈亏比与净收益贡献。</dd>
       </dl>
-      <h3>快捷键</h3>
+      <h3>键盘快捷键</h3>
       <dl class="shortcuts">
-        <dt><kbd class="mod">⌘</kbd> + <kbd>1</kbd> 到 <kbd>4</kbd></dt><dd>换到数据、搭规则、看结果、我的记录</dd>
-        <dt><kbd class="mod">⌘</kbd> + <kbd>回车</kbd></dt><dd>在搭规则页开始回测，写 Python 时也一样</dd>
-        <dt><kbd class="mod">⌘</kbd> + <kbd>S</kbd></dt><dd>在看结果页存到我的记录</dd>
-        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>在图上逐天看数字；在年份上换一年</dd>
-        <dt><kbd>Esc</kbd></dt><dd>关掉提示和对话框</dd>
+        <dt><kbd class="mod">⌘</kbd> + <kbd>1</kbd> ~ <kbd>4</kbd></dt><dd>切换「数据管道 / 策略工作台 / 回测终端 / 回测归档」</dd>
+        <dt><kbd class="mod">⌘</kbd> + <kbd>Enter</kbd></dt><dd>在策略工作台立即启动回测引擎</dd>
+        <dt><kbd class="mod">⌘</kbd> + <kbd>S</kbd></dt><dd>在策略编辑器保存脚本，或在回测终端归档报告</dd>
+        <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>在 K 线与净值图表上逐 Bar 移动十字准星</dd>
+        <dt><kbd>Esc</kbd></dt><dd>关闭弹窗或退出代码框 Tab 捕获</dd>
       </dl>
     </div>
-    <div class="dlg-f"><button class="btn primary" value="ok" type="submit">知道了</button></div>
+    <div class="dlg-f"><button class="btn primary" value="ok" type="submit">关闭</button></div>
   </form>
 </dialog>
 
 <dialog id="dlg-mins" aria-labelledby="mins-title">
   <form method="dialog">
-    <div class="dlg-h"><h2 id="mins-title">导入分钟数据包</h2></div>
+    <div class="dlg-h"><h2 id="mins-title">分钟级 Parquet 分片按需入库</h2></div>
     <div class="dlg-b">
-      <p class="small muted">分钟数据很大。先选要哪些，没选的不会占地方，以后还能再导入。</p>
       <p class="small mins-file" id="mins-file"></p>
       <div class="mins">
-        <fieldset id="mins-years"><legend>年份</legend><div class="mins-list" id="mins-years-l"></div></fieldset>
-        <fieldset id="mins-codes"><legend>代码</legend>
-          <input type="text" id="mins-find" name="find" autocomplete="off" spellcheck="false" placeholder="输入代码查找…" aria-label="查找代码">
+        <fieldset id="mins-years"><legend>年份筛选</legend><div class="mins-list" id="mins-years-l"></div></fieldset>
+        <fieldset id="mins-codes"><legend>标的筛选</legend>
+          <input type="text" id="mins-find" name="find" autocomplete="off" spellcheck="false" placeholder="检索标的代码…" aria-label="检索标的代码">
           <div class="mins-list" id="mins-codes-l"></div>
-          <div class="mins-all"><button class="btn sm" type="button" id="mins-all">全选</button><button class="btn sm ghost" type="button" id="mins-none">清空</button><span class="xs faint" id="mins-n"></span></div>
+          <div class="mins-all"><button class="btn sm" type="button" id="mins-all">全选</button><button class="btn sm ghost" type="button" id="mins-none">清空</button><span class="xs faint num" id="mins-n"></span></div>
         </fieldset>
       </div>
       <div class="estimate" aria-live="polite">
-        <span class="small muted">预计占用</span>
-        <span><strong id="mins-size">—</strong> <span class="small muted" id="mins-free"></span></span>
+        <span class="small muted">预估 DuckDB 落盘体积</span>
+        <span><strong id="mins-size" class="num">—</strong> <span class="small muted num" id="mins-free"></span></span>
       </div>
     </div>
     <div class="dlg-f">
-      <span class="grow xs faint" id="mins-hint"></span>
+      <span class="grow xs faint num" id="mins-hint"></span>
       <button class="btn" value="cancel" type="submit">取消</button>
-      <button class="btn primary" id="mins-go" value="ok" type="submit">导入</button>
+      <button class="btn primary" id="mins-go" value="ok" type="submit">执行入库</button>
     </div>
   </form>
 </dialog>
@@ -174,32 +173,23 @@
   </form>
 </dialog>
 
-<dialog id="dlg-funcs" class="gloss" aria-labelledby="funcs-title">
-  <form method="dialog">
-    <div class="dlg-h"><h2 id="funcs-title">能用的函数</h2></div>
-    <div class="dlg-b" id="funcs-b"></div>
-    <div class="dlg-f"><button class="btn primary" value="ok" type="submit">知道了</button></div>
-  </form>
-</dialog>
-
 <dialog id="dlg-share" class="share-dlg" aria-labelledby="share-title">
   <form method="dialog">
-    <div class="dlg-h"><h2 id="share-title">回测成绩单分享图</h2></div>
+    <div class="dlg-h"><h2 id="share-title">策略回测绩效报告卡 (2× PNG)</h2></div>
     <div class="dlg-b">
-      <p class="small muted">高清 2× PNG 卡片，适合直接分享到 X、小红书、抖音或微信。</p>
-      <div class="share-stage"><img id="share-img" alt="回测成绩单预览"></div>
+      <div class="share-stage"><img id="share-img" width="1200" height="780" alt="策略回测绩效报告卡"></div>
     </div>
     <div class="dlg-f">
       <button class="btn" value="cancel" type="submit">关闭</button>
-      <button class="btn primary" id="share-dl" type="button"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载高清 PNG</button>
+      <button class="btn primary" id="share-dl" type="button"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出 PNG</button>
     </div>
   </form>
 </dialog>
 
-<input type="file" id="py-in" name="py-file" accept=".py" aria-label="选择 Python 文件" hidden>
-<input type="file" id="file-in" name="data-file" accept=".zip,.parquet,.parq,.csv" aria-label="选择数据包或 Parquet/CSV 文件" hidden>
+<input type="file" id="py-in" name="py-file" accept=".py" aria-label="导入 Python 策略脚本" hidden>
+<input type="file" id="file-in" name="data-file" accept=".zip,.parquet,.parq,.csv" aria-label="导入 Parquet/CSV/ZIP 数据文件" hidden>
 
-<noscript><p style="padding:24px">这个软件的界面需要开启 JavaScript。</p></noscript>
+<noscript><p style="padding:24px">AziQuant 桌面工作台需要启用 JavaScript。</p></noscript>
 <script src="app.js"></script>
 </body>
 </html>

@@ -25,8 +25,9 @@ WARMUP = 400  # 自然日。脚本要更早的数据时会明说不够
 
 
 class Panel:
-    def __init__(self, con, start: date, end: date, warmup: int = WARMUP):
+    def __init__(self, con, start: date, end: date, warmup: int = WARMUP, adj_mode: str = "hfq"):
         self.con = con
+        self.adj_mode = adj_mode
         lo = start - timedelta(days=warmup)
         if not _has(con, "trade_calendar"):
             raise ValueError("数据库里没有交易日历，请先导入 A股日线数据包")
@@ -121,6 +122,8 @@ class Panel:
         if name == "money":
             return "t.amount * 1000"
         if name == "factor":
+            if self.adj_mode == "raw":
+                return "1.0"
             return ("coalesce(t.adj_factor, 1.0)" if "adj_factor" in cols else
                     "coalesce(a.adj_factor, 1.0)" if table == "fund_daily" and _has(self.con, "adj_factor") else "1.0")
         src = {"high_limit": "up_limit", "low_limit": "down_limit"}.get(name, name)

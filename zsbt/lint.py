@@ -6,7 +6,7 @@ import builtins
 import dis
 import importlib.util
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 NO_DATA = {
     "get_index_stocks": "指数成分股", "get_index_weights": "指数成分股权重", "get_concept_stocks": "概念股名单",
@@ -34,7 +34,7 @@ order_target_value get_open_orders get_orders get_trades attribute_history histo
 get_all_securities get_security_info get_extras get_trade_days get_all_trade_days get_valuation get_fundamentals query
 valuation or_ and_ normalize_code set_benchmark set_order_cost set_slippage set_option set_universe record set_commission
 OrderCost PriceRelatedSlippage FixedSlippage MarketOrderStyle PerTrade datetime timedelta math isnan mean enable_profile""".split())
-ENTRY = {"initialize", "handle_data", "before_trading_start", "after_trading_end", "on_strategy_end"}
+ENTRY = {"initialize", "on_bar", "handle_data", "before_trading_start", "after_trading_end", "on_strategy_end"}
 OLD_PANDAS = {"ix": ".ix 请改成 .loc 或 .iloc", "Panel": "Panel 已经取消，请用 DataFrame"}
 OURS = {"jqdata", "kuanke", "kuanke.user_space_api"}  # 运行时由 script.Runner.run 提供
 TIMERS = {"run_daily": 1, "run_weekly": 2, "run_monthly": 2}  # 时间是第几个位置参数
@@ -193,8 +193,8 @@ def check(src: str) -> list[Issue]:
             if isinstance(at, ast.Constant) and isinstance(at.value, str) and phase_of(at.value) is None:
                 out.append(Issue(at.lineno, need_minutes(at.value), time=at.value))
     out += undefined(src, tree) + one_by_one(tree) + by_name(tree) + missing_libs(tree) + minute_data(tree)
-    if not own & {"initialize", "handle_data"}:
-        out.append(Issue(1, "没找到 initialize 或 handle_data，软件不知道从哪里开始运行"))
+    if not own & {"initialize", "handle_data", "on_bar"}:
+        out.append(Issue(1, "没找到 initialize、on_bar 或 handle_data，软件不知道从哪里开始运行"))
     seen, uniq = set(), []
     for x in sorted(out, key=lambda x: x.line):
         if (x.line, x.text) not in seen:
@@ -218,3 +218,123 @@ def literals(src: str) -> tuple[set[str], int]:
     """代码里写到的全部文字（用来提前读标的）和最大的整数（用来决定多读几天）。"""
     vals = [n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Constant)]
     return ({v for v in vals if isinstance(v, str)}, max([v for v in vals if type(v) is int and 0 < v <= 2500], default=0))
+
+
+ORDER_FUNCS = {"order", "order_target", "order_value", "order_target_value"}
+
+
+def validate_contract(src: str) -> dict:
+    """校验自定义策略脚本是否满足《AziQuant 策略代码架构与必写模块规范》。"""
+    base_issues = check(src)
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return {
+            "ok": False,
+            "hooks": {},
+            "tagged_orders": 0,
+            "untagged_orders": 0,
+            "params": {},
+            "issues": [asdict(x) for x in base_issues],
+        }
+
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    contract_issues: list[Issue] = []
+    hooks: dict[str, dict] = {}
+
+    # 1. 必写初始化模块：def initialize(context)
+    init_fn = funcs.get("initialize")
+    if init_fn is None:
+        contract_issues.append(Issue(1, "缺少必写初始化模块：必须定义 def initialize(context):"))
+        hooks["initialize"] = {"present": False, "valid": False}
+    else:
+        n_args = len(init_fn.args.args)
+        n_req = n_args - len(init_fn.args.defaults)
+        valid_sig = (n_req <= 1 <= n_args) or bool(init_fn.args.vararg)
+        hooks["initialize"] = {"present": True, "valid": valid_sig, "line": init_fn.lineno}
+        if not valid_sig:
+            contract_issues.append(Issue(init_fn.lineno, "initialize 签名错误：应接收 1 个入参 def initialize(context):"))
+
+    # 2. 必写交易执行模块：on_bar(context, data) / handle_data(context, data) / initialize 内注册 run_daily|weekly|monthly
+    scheduled_callbacks: list[tuple[str, int]] = []
+    if init_fn is not None:
+        for node in ast.walk(init_fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in TIMERS:
+                cb_name = node.args[0].id if node.args and isinstance(node.args[0], ast.Name) else ""
+                scheduled_callbacks.append((cb_name, node.lineno))
+
+    has_exec = False
+    for bar_hook in ("on_bar", "handle_data"):
+        fn = funcs.get(bar_hook)
+        if fn is not None:
+            has_exec = True
+            n_args = len(fn.args.args)
+            n_req = n_args - len(fn.args.defaults)
+            valid_sig = (n_req <= 2 <= n_args) or bool(fn.args.vararg)
+            hooks[bar_hook] = {"present": True, "valid": valid_sig, "line": fn.lineno}
+            if not valid_sig:
+                contract_issues.append(Issue(fn.lineno, f"{bar_hook} 签名错误：应接收 2 个入参 def {bar_hook}(context, data):"))
+
+    if scheduled_callbacks:
+        has_exec = True
+        for cb_name, ln in scheduled_callbacks:
+            cb_fn = funcs.get(cb_name)
+            if cb_name and cb_fn is not None:
+                n_args = len(cb_fn.args.args)
+                n_req = n_args - len(cb_fn.args.defaults)
+                valid_cb = (n_req <= 1 <= n_args) or bool(cb_fn.args.vararg)
+                hooks[f"scheduled:{cb_name}"] = {"present": True, "valid": valid_cb, "line": cb_fn.lineno}
+                if not valid_cb:
+                    contract_issues.append(Issue(cb_fn.lineno, f"定时回调函数 {cb_name} 签名错误：应定义为 def {cb_name}(context):"))
+
+    if not has_exec:
+        ln = init_fn.lineno if init_fn is not None else 1
+        contract_issues.append(
+            Issue(ln, "缺少必写行情执行模块：请定义 def on_bar(context, data): 或在 initialize 中注册 run_daily/run_weekly/run_monthly")
+        )
+
+    # 3. 可选生命周期钩子签名校验
+    for opt_hook in ("before_trading_start", "after_trading_end", "on_strategy_end"):
+        fn = funcs.get(opt_hook)
+        if fn is not None:
+            n_args = len(fn.args.args)
+            n_req = n_args - len(fn.args.defaults)
+            valid_opt = (n_req <= 1 <= n_args) or bool(fn.args.vararg)
+            hooks[opt_hook] = {"present": True, "valid": valid_opt, "line": fn.lineno}
+            if not valid_opt:
+                contract_issues.append(Issue(fn.lineno, f"{opt_hook} 签名错误：应定义为 def {opt_hook}(context):"))
+
+    # 4. 下单指令买卖原因标签（tag / reason）契约检查
+    tagged_orders = 0
+    untagged_orders = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ORDER_FUNCS:
+            kw_names = {k.arg for k in node.keywords if k.arg}
+            if kw_names & {"tag", "reason"}:
+                tagged_orders += 1
+            else:
+                untagged_orders += 1
+                contract_issues.append(
+                    Issue(
+                        node.lineno,
+                        f"{node.func.id}(...) 未传入 tag / reason 买卖原因标签，归因面板将按代码行号兜底归类",
+                        warn=True,
+                    )
+                )
+
+    merged = base_issues + contract_issues
+    seen, uniq = set(), []
+    for x in sorted(merged, key=lambda item: (item.line, item.warn)):
+        if (x.line, x.text) not in seen:
+            seen.add((x.line, x.text))
+            uniq.append(asdict(x))
+
+    ok = not any(not item["warn"] for item in uniq)
+    return {
+        "ok": ok,
+        "hooks": hooks,
+        "tagged_orders": tagged_orders,
+        "untagged_orders": untagged_orders,
+        "params": constants(src),
+        "issues": uniq,
+    }

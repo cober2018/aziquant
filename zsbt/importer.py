@@ -463,6 +463,12 @@ def import_data_file(con, file_path: str | Path) -> PackReport:
         if _exists(con, table) and "trade_date" in [c for c, _ in _columns(con, _q(table))]:
             prev_last = con.execute(f"SELECT max(trade_date) FROM {_q(table)}").fetchone()[0]
         n_in, added, clash = _load_file(con, table, pq_out, ver)
+        if table in ("daily", "fund_daily", "index_daily") and "trade_date" in [c for c, _ in _columns(con, _q(table))]:
+            if not _exists(con, "trade_calendar"):
+                con.execute("CREATE TABLE trade_calendar (trade_date DATE, _ver VARCHAR)")
+            con.execute(f"""INSERT INTO trade_calendar BY NAME
+                SELECT DISTINCT CAST(trade_date AS DATE) AS trade_date, ? AS _ver FROM {_q(table)}
+                WHERE trade_date IS NOT NULL AND CAST(trade_date AS DATE) NOT IN (SELECT trade_date FROM trade_calendar)""", [ver])
         t = rep.tables.setdefault(table, TableReport(table))
         t.rows_added += added
         t.conflicts += clash

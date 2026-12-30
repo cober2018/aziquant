@@ -37,8 +37,8 @@ def _has_code(con, table: str, code: str) -> bool:
 
 
 def kind_of(con, code: str, period: str = "1d") -> str:
-    if period == "1m":
-        for table, kind in (("minute_1m", "stock"), ("main_continuous_1m", "future")):
+    if period in ("1m", "5m", "15m", "30m"):
+        for table, kind in (("minute_1m", "stock"), ("etf_minute_1m", "etf"), ("main_continuous_1m", "future")):
             if _has_code(con, table, code):
                 return kind
         raise KeyError(f"数据库里没有 {code} 的分钟线")
@@ -214,13 +214,66 @@ def cut_off(con, pairs: dict[str, str]) -> dict[str, str]:
 CUT_OFF = "{0} 后来改成了 {1}，但换代码以前的行情还在旧代码下面，接不起来。请重新导入最新的 A股日线数据包"
 
 
-def load(con, code: str, end: T | None = None, period: str = "1d", start: date | None = None) -> Market:
+def _resample_minutes(m: Market, code: str, step_min: int) -> Market:
+    """将 1m K 线聚合为 5m / 15m / 30m K 线。"""
+    src = m.bars[code]
+    buckets: dict[datetime, list[tuple[datetime, Bar]]] = {}
+    for t in sorted(m.times):
+        b = src.get(t)
+        if b is None:
+            # 停牌占位时刻原样保留
+            buckets[t] = []
+            continue
+        mins = t.hour * 60 + t.minute
+        # 对齐到周期收盘时刻（如 09:31..09:35 -> 09:35）
+        slot = ((mins - 1) // step_min + 1) * step_min
+        bt = datetime.combine(t.date(), time(min(23, slot // 60), slot % 60))
+        buckets.setdefault(bt, []).append((t, b))
+    agg_bars: dict[datetime, Bar] = {}
+    times_out: list[datetime] = []
+    for bt in sorted(buckets):
+        seq = buckets[bt]
+        times_out.append(bt)
+        if not seq:
+            continue
+        first_b, last_b = seq[0][1], seq[-1][1]
+        traded = [b for _, b in seq if not b.no_trade]
+        if traded:
+            o, c = traded[0].open, traded[-1].close
+            hi = max(b.high for b in traded)
+            lo = min(b.low for b in traded)
+            no_tr = False
+        else:
+            o, hi, lo, c, no_tr = first_b.open, max(b.high for b in (x[1] for x in seq)), min(b.low for b in (x[1] for x in seq)), last_b.close, True
+        agg_bars[bt] = Bar(
+            o, hi, lo, c,
+            factor=last_b.factor, offset=last_b.offset,
+            up_limit=last_b.up_limit, down_limit=last_b.down_limit,
+            no_trade=no_tr, contract=last_b.contract,
+        )
+    return Market(times_out, {code: agg_bars}, m.specs, names=dict(m.names), period=f"{step_min}m", warnings=list(m.warnings))
+
+
+def _strip_adj(m: Market) -> Market:
+    """原始价（Raw）模式：将所有 Bar 的复权因子置为 1.0，不做除权折算。"""
+    from dataclasses import replace
+    raw_bars = {
+        c: {t: replace(b, factor=1.0) for t, b in by_t.items()}
+        for c, by_t in m.bars.items()
+    }
+    return Market(list(m.times), raw_bars, m.specs, names=dict(m.names), period=m.period, warnings=list(m.warnings))
+
+
+def load(con, code: str, end: T | None = None, period: str = "1d", start: date | None = None, adj_mode: str = "hfq") -> Market:
     """读一只标的的历史（到 end 为止）。早于回测开始日的历史也读进来，给均线预热用。
 
     分钟线很大，给了 start 就只从 start 前 60 天读起；日线总是全读。
     """
-    if period == "1m":
-        return _load_minute(con, code, start, end)
+    if period in ("1m", "5m", "15m", "30m"):
+        m = _load_minute(con, code, start, end)
+        if period != "1m":
+            m = _resample_minutes(m, code, int(period[:-1]))
+        return _strip_adj(m) if adj_mode == "raw" else m
     kind = kind_of(con, code)
     cond = " AND trade_date <= ?" if end else ""
     args = [code] + ([end] if end else [])
@@ -236,8 +289,9 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
                 "SELECT trade_date FROM suspend WHERE ts_code = ? AND suspend_type = 'S' AND suspend_timing IS NULL",
                 [code]).fetchall()}
         for d, o, h, l, c, f, up, dn, vol in rows:
-            bars[d] = Bar(o, h, l, c, factor=float(f) if f is not None else 1.0, up_limit=up, down_limit=dn,
-                          suspended=(d in full_stop) or not vol)
+            dd = day_of(d)
+            bars[dd] = Bar(o, h, l, c, factor=float(f) if f is not None else 1.0, up_limit=up, down_limit=dn,
+                           suspended=(dd in full_stop) or not vol)
         spec = rules.stock(code)
     elif kind == "etf":
         fac = "coalesce(a.adj_factor, 1.0::DOUBLE)" if _has(con, "adj_factor") else "1.0::DOUBLE"
@@ -245,33 +299,36 @@ def load(con, code: str, end: T | None = None, period: str = "1d", start: date |
         rows = con.execute(f"""SELECT trade_date, open, high, low, close, {fac}, {_limits(con, "fund_daily")}, vol FROM fund_daily f {join}
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         for d, o, h, l, c, f, up, dn, vol in rows:
-            bars[d] = Bar(o, h, l, c, factor=float(f) if f is not None else 1.0, up_limit=up, down_limit=dn, suspended=not vol)
+            bars[day_of(d)] = Bar(o, h, l, c, factor=float(f) if f is not None else 1.0, up_limit=up, down_limit=dn, suspended=not vol)
         spec = rules.ETF
     elif kind == "cb":
         rows = con.execute(f"""SELECT trade_date, open, high, low, close, pre_close, vol FROM cb_daily
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         for i, (d, o, h, l, c, pc, vol) in enumerate(rows):
+            dd = day_of(d)
             up = dn = None
-            if d >= CB_LIMIT_FROM and pc:
+            if dd >= CB_LIMIT_FROM and pc:
                 up, dn = (pc * 1.573, pc * 0.567) if i == 0 else (pc * 1.2, pc * 0.8)
                 up, dn = _round(up, 0.001), _round(dn, 0.001)
-            bars[d] = Bar(o, h, l, c, up_limit=up, down_limit=dn, suspended=not vol)
+            bars[dd] = Bar(o, h, l, c, up_limit=up, down_limit=dn, suspended=not vol)
         spec = rules.CB
     elif kind == "future":
         for d, o, h, l, c, offset, up, dn, vol, sym in _future_days(con, code, end):
-            bars[d] = Bar(o, h, l, c, offset=offset, up_limit=up, down_limit=dn,
-                          suspended=not vol, contract=sym)
+            bars[day_of(d)] = Bar(o, h, l, c, offset=offset, up_limit=up, down_limit=dn,
+                                  suspended=not vol, contract=sym)
         spec = _future_spec(con, code)
     else:
         rows = con.execute(f"""SELECT trade_date, open, high, low, close FROM index_daily
             WHERE ts_code = ?{cond} ORDER BY trade_date""", args).fetchall()
         for d, o, h, l, c in rows:
-            bars[d] = Bar(o, h, l, c)
+            bars[day_of(d)] = Bar(o, h, l, c)
         spec = rules.INDEX
     if not bars:
         raise KeyError(f"{code} 在这段时间里没有行情")
     days = sorted(bars)
     lo = days[0]
-    hi = end or days[-1]
-    cal = [d for d in _calendar(con, lo, hi, days) if d >= lo and d <= max(days)]
-    return Market(cal, {code: bars}, {code: spec}, period="1d")
+    hi = day_of(end) if end else days[-1]
+    cal = [day_of(d) for d in _calendar(con, lo, hi, days)]
+    cal = [d for d in cal if lo <= d <= max(days)]
+    m = Market(cal, {code: bars}, {code: spec}, period="1d")
+    return _strip_adj(m) if adj_mode == "raw" else m

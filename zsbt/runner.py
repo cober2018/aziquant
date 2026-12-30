@@ -15,15 +15,16 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
 
 import duckdb
 
-from . import check, health, lint, notes, script, win
+from . import check, health, importer, lint, notes, rules, script, win
+from .engine import _derive_tag
 from .market import CUT_OFF
-from .metrics import round_trips, summarize
+from .metrics import compute_quant_metrics, detailed_round_trips, round_trips, summarize, summarize_attribution
 
 LOW_MEMORY = 1.6e9  # 全市场 10 年实测要 1.8 GB 左右，可用的比这还少就先建议 3 年
 
@@ -101,40 +102,84 @@ def work(spec: dict, send) -> None:
     send("open", {})
     con.execute("SET memory_limit = '512MB'")
     src, start, end = spec["src"], date.fromisoformat(spec["start"]), date.fromisoformat(spec["end"])
+    adj_mode = spec.get("adj_mode") or "hfq"
+    limit_check = bool(spec.get("limit_check", True))
+    t_plus_opt = spec.get("t_plus")
+    bench_opt = spec.get("benchmark")
+    costs_map = _build_script_costs(spec)
     pos: list = []
+    active_days = [0]
 
     def watch(k, n, d):
         now = [[c, p.qty, p.avg, p.opened, int(cur[c].is_delisting)] for c, p in r.pos.items()]
+        if any(abs(p.qty) > 1e-9 for p in r.pos.values()):
+            active_days[0] += 1
         if not pos or pos[-1][1:] != [now, r.cash]:
             pos.append([d, now, r.cash])
         step(k, n, d)
 
     try:
-        r = script.Runner(con, src, start, end, cash=spec["cash"], on_step=watch,
-                          on_log=lambda d, level, text: send("log", {"day": d, "level": level, "text": text}))
+        r = script.Runner(
+            con, src, start, end, cash=spec["cash"], costs=costs_map,
+            adj_mode=adj_mode, limit_check=limit_check, t_plus_override=t_plus_opt,
+            default_benchmark=bench_opt, on_step=watch,
+            on_log=lambda d, level, text: send("log", {"day": d, "level": level, "text": text}),
+        )
         r.known = spec.get("names", {})
         cur = script._CurrentData(r)
         res = r.run()
         first = res, summarize(res, r.market), round_trips(res, r.market)
         bench = _bench(r)
+        names_map = {c: r.name_of(c) for c in {t.code for t in res.trades}}
         opens = r.panel.m.get("open")  # 从头到尾没碰过一只股票时没有
+        fac_mat = r.panel.m.get("factor")
         trades = []
+        slip_total = 0.0
         for t in res.trades:
-            o = float(opens[r.panel.day_ix[t.t], r.panel.ix[t.code]])
+            di, cj = r.panel.day_ix[t.t], r.panel.ix[t.code]
+            o = float(opens[di, cj]) if opens is not None else float("nan")
+            fac = float(fac_mat[di, cj]) if fac_mat is not None else 1.0
+            if fac != fac and fac_mat is not None:
+                at_i = int(r.panel.at[di, cj])
+                fac = float(fac_mat[at_i, cj]) if at_i >= 0 else 1.0
+            if t.status == "filled" and o == o:
+                slip_total += abs(t.price - o) * t.qty
             pnl = [x.pnl for x in first[2] if x.code == t.code and x.closed == t.t] if t.side == "sell" else []
-            trades.append({**asdict(t), "open": o if o == o else None, "pnl": sum(pnl) if pnl else None})
+            trades.append({
+                **asdict(t),
+                "tag": t.tag or _derive_tag(t.reason),
+                "open": o if o == o else None,
+                "hfq_price": round(t.price * fac, 6),
+                "factor": round(fac, 6),
+                "pnl": sum(pnl) if pnl else None,
+            })
+        detail_trips = detailed_round_trips(res, r.market, names=names_map)
+        attribution = summarize_attribution(detail_trips, res.cash0)
+        exp_ratio = active_days[0] / len(r.times) if r.times else 0.0
+        quant_metrics = compute_quant_metrics(
+            res, first[1], detail_trips,
+            bench_equity=bench["vals"] if bench else None,
+            slip_total=slip_total,
+            exposure_ratio=exp_ratio,
+        )
+        dates_str = [str(t) for t, _ in res.equity]
+        p_code, bars, raw_bars, factors, lines = _primary_series(con, r, res, dates_str, adj_mode)
+
         times = sum(t.status == "delisted" for t in res.trades)
         zero = None
         if times:
-            z = script.Runner(con, src, start, end, cash=spec["cash"], panel=r.panel, delist_zero=True).run().equity[-1][1]
+            z = script.Runner(con, src, start, end, cash=spec["cash"], costs=costs_map, panel=r.panel, delist_zero=True).run().equity[-1][1]
             zero = {"times": times, "final": z, "ret": z / res.cash0 - 1}
         send("done", {"cash": res.cash0, "equity": res.equity, "codes": len(r.panel.codes), "seconds": time.time() - t0,
                       "peak": _peak(), "bench": bench, "records": r.records, "pos": pos,
+                      "adj_mode": adj_mode, "primary_code": p_code,
+                      "bars": bars, "raw_bars": raw_bars, "factors": factors, "lines": lines,
+                      "round_trips": detail_trips, "attribution": attribution, "quant_metrics": quant_metrics,
                       "sum": {**asdict(first[1]), "open_trips": sum(x.closed is None for x in first[2]),
                               "zero": zero},
                       "notes": notes.script_limits(res, r.panel) + notes.script_notes(res, r.unmarked_days()) + [notes.ORDER_SIZE] + [
                           CUT_OFF.format(a, b) for a, b in r.panel.cut_off.items() if r.panel.ix.keys() & {b}],
-                      "names": {c: r.name_of(c) for c in {t.code for t in res.trades}}, "trades": trades})
+                      "names": names_map, "trades": trades})
         if spec.get("health"):
             _health(con, spec, r, first, bench, zero, send)
     except script.ScriptError as e:
@@ -146,6 +191,105 @@ def work(spec: dict, send) -> None:
         send("error", {"line": 0, "text": f"软件自己出错了，不是你的代码的问题（{type(e).__name__}，{Path(at.filename).name} 第 {at.lineno} 行）"})
     finally:
         con.close()
+
+
+def _build_script_costs(spec: dict) -> dict[str, rules.Costs] | None:
+    given = spec.get("costs")
+    stamp_rate = spec.get("stamp_rate")
+    slip_mode = spec.get("slip_mode", "pct")
+    if not given and stamp_rate is None:
+        return None
+    out: dict[str, rules.Costs] = {}
+    for kind, base in rules.DEFAULT_COSTS.items():
+        c = base
+        if isinstance(given, dict):
+            cr = given.get("commission_rate", c.commission_rate)
+            mc = given.get("min_commission", c.min_commission)
+            sl = given.get("slippage", c.slippage)
+            if slip_mode == "ticks" and kind != "future":
+                spec_tick = {"stock": 0.01, "etf": 0.001, "cb": 0.001, "index": 0.01}.get(kind, 0.01)
+                c = replace(c, commission_rate=float(cr), min_commission=float(mc), slippage=0.0, slip_abs=float(sl) * spec_tick)
+            else:
+                c = replace(c, commission_rate=float(cr), min_commission=float(mc), slippage=float(sl))
+        if stamp_rate is not None:
+            c = replace(c, stamp=float(stamp_rate))
+        out[kind] = c
+    return out
+
+
+def _load_code_bars(con, code: str, dates: list[str], adj_mode: str) -> tuple[list, list, list[float]]:
+    got: dict[str, tuple[float, float, float, float, float]] = {}
+    for tbl in ("daily", "fund_daily", "cb_daily", "index_daily"):
+        if not got and importer._exists(con, tbl):
+            cols = {c for c, _ in importer._columns(con, tbl)}
+            has_adj = "adj_factor" in cols
+            vol_col = "coalesce(vol, 1)" if "vol" in cols else "1"
+            if has_adj:
+                q = f"SELECT trade_date, open, high, low, close, coalesce(adj_factor, 1.0) FROM {tbl} WHERE ts_code = ? AND trade_date <= ? AND {vol_col} > 0 ORDER BY 1"
+                rows = con.execute(q, [code, dates[-1]]).fetchall()
+            elif tbl == "fund_daily" and importer._exists(con, "adj_factor"):
+                q = f"SELECT f.trade_date, f.open, f.high, f.low, f.close, coalesce(a.adj_factor, 1.0) FROM {tbl} f LEFT JOIN adj_factor a USING (ts_code, trade_date) WHERE f.ts_code = ? AND f.trade_date <= ? AND {vol_col} > 0 ORDER BY 1"
+                rows = con.execute(q, [code, dates[-1]]).fetchall()
+            else:
+                q = f"SELECT trade_date, open, high, low, close, 1.0 FROM {tbl} WHERE ts_code = ? AND trade_date <= ? AND {vol_col} > 0 ORDER BY 1"
+                rows = con.execute(q, [code, dates[-1]]).fetchall()
+            got = {str(d): (float(o), float(h), float(l), float(c), float(f)) for d, o, h, l, c, f in rows}
+    if not got:
+        return [None] * len(dates), [None] * len(dates), [1.0] * len(dates)
+
+    prev_raw = next((v[3] for d, v in reversed(got.items()) if d < dates[0]), None)
+    prev_fac = next((v[4] for d, v in reversed(got.items()) if d < dates[0]), 1.0)
+    bars, raw_bars, factors = [], [], []
+    for d in dates:
+        if d in got:
+            o, h, l, c, f = got[d]
+            eff_f = 1.0 if adj_mode == "raw" else f
+            prev_raw, prev_fac = c, eff_f
+            raw_bars.append([round(o, 4), round(h, 4), round(l, 4), round(c, 4), 0])
+            bars.append([round(o * eff_f, 4), round(h * eff_f, 4), round(l * eff_f, 4), round(c * eff_f, 4), 0])
+            factors.append(round(eff_f, 6))
+        else:
+            factors.append(round(prev_fac, 6))
+            if prev_raw is None:
+                raw_bars.append(None)
+                bars.append(None)
+            else:
+                raw_bars.append([round(prev_raw, 4)] * 4 + [1])
+                bars.append([round(prev_raw * prev_fac, 4)] * 4 + [1])
+    return bars, raw_bars, factors
+
+
+def _primary_series(con, r: script.Runner, res, dates: list[str], adj_mode: str) -> tuple[str | None, list, list, list[float], list[dict]]:
+    from collections import Counter
+    counts = Counter(t.code for t in res.trades if t.status == "filled")
+    if not counts:
+        counts = Counter(t.code for t in res.trades)
+    if counts:
+        p_code = counts.most_common(1)[0][0]
+    else:
+        cands = [c for c in r.panel.codes if c != r.benchmark and r.panel.home.get(c) != "index_daily"]
+        p_code = cands[0] if cands else (r.panel.codes[0] if r.panel.codes else None)
+    if not p_code:
+        return None, [], [], [1.0] * len(dates), []
+
+    bars, raw_bars, factors = _load_code_bars(con, p_code, dates, adj_mode)
+    valid_closes = [b[3] for b in bars if b and not b[4]]
+    lo_px = min(valid_closes) if valid_closes else 0.0
+    hi_px = max(valid_closes) if valid_closes else 0.0
+
+    date_ix = {d: i for i, d in enumerate(dates)}
+    lines: list[dict] = []
+    for key, pts in (r.records or {}).items():
+        arr: list[float | None] = [None] * len(dates)
+        for d, val in pts:
+            idx = date_ix.get(str(d))
+            if idx is not None and val == val:
+                arr[idx] = round(float(val), 4)
+        non_null = [v for v in arr if v is not None]
+        # 若该 record 指标序列与当前主图后复权价格同量级，自动叠加到主图 K 线上
+        if non_null and hi_px > 0 and min(non_null) >= lo_px * 0.25 and max(non_null) <= hi_px * 3.5:
+            lines.append({"label": key, "vals": arr})
+    return p_code, bars, raw_bars, factors, lines
 
 
 def _bench(r: script.Runner) -> dict | None:
